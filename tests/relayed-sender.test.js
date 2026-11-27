@@ -57,7 +57,7 @@ test("RELAYED SENDER: the real sender still works (the owner submits and cancels
 });
 
 test("RELAYED SENDER: no relayed entry point calls callerOf (the one that believes a payload id); a source scan, because a new handler would otherwise copy the old habit", () => {
-  for (const file of ["scripts/queue/work.js", "scripts/queue/store.js", "scripts/workshop/store.js", "scripts/data/playerDefs.js", "scripts/research/leads.js", "scripts/socket.js"]) {
+  for (const file of ["scripts/queue/work.js", "scripts/queue/store.js", "scripts/exploration/submit.js", "scripts/workshop/store.js", "scripts/data/playerDefs.js", "scripts/research/leads.js", "scripts/socket.js"]) {
     assert.doesNotMatch(readFileSync(file, "utf8"), /callerOf\(/, `${file} must use senderOf`);
   }
   assert.match(readFileSync("scripts/queue/common.js", "utf8"), /must NEVER be the identity check of a relayed/, "the comment says so");

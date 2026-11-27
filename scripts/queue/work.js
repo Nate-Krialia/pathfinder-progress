@@ -35,6 +35,7 @@ import { actorKey, nodeKey, withLocks } from "./lock.js";
 import { noteCrafted, noteGather } from "../compendium/store.js";
 import { submitShare } from "../compendium/share.js";
 import { submitBuild } from "../workshop/build.js";
+import { submitExplore } from "../exploration/submit.js";
 import { stationReductions } from "../workshop/rules.js";
 import * as gmLog from "../gm-log.js";
 import * as tagState from "../tags/state.js";
@@ -51,6 +52,8 @@ export const NON_BLOCKING_TYPES = ["gather", "share"];
 /** Queued actions that hold an escrow record (materials and gold taken when queued): a craft and a build. */
 export const ESCROW_TYPES = ["craft", "build"];
 export const isWorkType = type => WORK_TYPES.includes(type);
+/** Submitted on the GM client through the relay: the work types, and the expedition (it is not escrow work, so it is not a "work type": a cancel of it writes no work note). */
+export const isRelayedType = type => isWorkType(type) || type === "explore";
 
 const readRecord = doc => doc.getFlag(MODULE_ID, "node");
 const d100 = () => Math.floor(CONFIG.Dice.randomUniform() * 100) + 1;
@@ -111,11 +114,12 @@ function plainParams(type, params = {}) {
   if (type === "share") return { kind: params.kind, key: params.key };
   if (type === "build") return { blueprint: params.blueprint ?? params.blueprintId, selection: { ...(params.selection ?? {}) } };
   if (type === "craft") return { recipe: params.recipe ?? params.recipeId, selection: { ...(params.selection ?? {}) }, ...(params.stationId ? { stationId: params.stationId } : {}) };
+  if (type === "explore") return { region: params.region ?? params.regionId, ...(params.skill !== undefined ? { skill: params.skill } : {}), ...(params.forceCombat !== undefined ? { forceCombat: params.forceCombat } : {}) };
   const token = params.node?.documentName === "Token" ? params.node : null;
   return { sceneId: params.sceneId ?? token?.parent?.id, tokenId: params.tokenId ?? token?.id, ...(params.skill ? { skill: params.skill } : {}) };
 }
 
-/** The player's (or GM's) call: queue a craft or a gather. Resolves with the saved action. */
+/** The player's (or GM's) call: queue a craft, a gather, a share, a build or an expedition. Resolves with the saved action. */
 export function submitWork(actor, type, params, days) {
   return asGM("queueSubmit", { actorId: actor.id, type, params: plainParams(type, params), days }, payload => runSubmit(payload));
 }
@@ -132,6 +136,7 @@ export async function runSubmit(payload, context) {
     case "gather": return submitGather(boundApi, actor, payload.params, payload.days);
     case "share": return submitShare(actor, payload.params, payload.days);
     case "build": return submitBuild(boundApi, actor, user, payload.params, payload.days);
+    case "explore": return submitExplore(boundApi, actor, user, payload.params, payload.days);
     default: throw refusal(`${payload.type} actions cannot be queued this way`);
   }
 }

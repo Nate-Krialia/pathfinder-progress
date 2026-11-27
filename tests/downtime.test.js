@@ -6,6 +6,7 @@ import { craftDays } from "../scripts/crafting/days.js";
 import { CRAFT_DAYS, DOWNTIME } from "../scripts/config.js";
 import * as downtime from "../scripts/downtime/store.js";
 import * as queue from "../scripts/queue/store.js";
+import * as work from "../scripts/queue/work.js";
 import * as research from "../scripts/research/store.js";
 import * as audit from "../scripts/audit/store.js";
 import { asPage, seedRecords } from "./helpers.js";
@@ -265,7 +266,14 @@ test("GATE (players): closed downtime refuses; a non-participant is refused; a p
 test("GATE: an explore action and a commission CRAFT are gated too; commission requests and answers (no time) are not", async () => {
   const { pia } = await researchWorld();
   globalThis.game.user.isGM = false;
+  globalThis.game.user.id = "u-test";
+  // A player's explore submit is relayed to the GM client (Explore hardening): the relay runs the GM-side handler as the GM client, sent by Test.
+  work.setSocket({ async executeAsGM(name, payload) {
+    const wasGM = globalThis.game.user.isGM; globalThis.game.user.isGM = true;
+    try { return await queue.runSubmit({ ...payload, userId: "u-test" }, { socketdata: { userId: "u-test" } }).catch(error => ({ __relay: "refused", message: error.message })); } finally { globalThis.game.user.isGM = wasGM; }
+  } });
   await assert.rejects(queue.submit(pia, "explore", { region: "oak-wood", skill: "survival" }, 2), /Downtime isn't open right now/);
+  work.setSocket(null);
   await assert.rejects(queue.submit(pia, "commission", { step: "craft", id: "c-x" }, 0), /Downtime isn't open right now/);
   await assert.rejects(queue.submit(pia, "commission", { step: "accept", id: "c-x" }, 0), /no commission "c-x"/, "not gated: it fails on its own merits");
   await assert.rejects(queue.submit(pia, "commission", { step: "request", crafter: "Orin", recipe: "dagger-spider-fang" }, 0), /you do not own the formula/, "not gated either");

@@ -28,16 +28,11 @@ import { resolveShare } from "../compendium/share.js";
 import { applyStationUpgrade } from "../stations/store.js";
 import { resolveBuild } from "../workshop/build.js";
 import { refusal } from "./relay.js";
-import { refresh as refreshDefinitions } from "../data/playerDefs.js";
 import { emit } from "../events.js";
 
 let boundApi = null;
 /** Give the queue the module api (definitions). Needed by explore actions. */
 export function bind(api) { boundApi = api; work.bind(api); }
-const needApi = what => {
-  if (!boundApi) throw new Error(`${what}: the queue is not bound to the module api yet`);
-  return boundApi;
-};
 
 const requireGM = what => { if (!game.user.isGM) throw new Error(`${what}: GM only`); };
 const flagKey = key => `flags.${MODULE_ID}.${key}`;
@@ -92,8 +87,8 @@ export async function submit(actor, type, params, days) {
   if (!game.user.isGM && !actor.isOwner) throw new Error(`submit: you do not own ${actor.name}`);
   const handler = HANDLERS[type];
   if (!handler) throw new Error(`submit: "${type}" actions cannot be queued yet (wired: ${wiredTypes().join(", ")})`);
-  // Craft and gather run on the GM client (players cannot read recipes or write node tokens); the call is relayed there.
-  if (work.isWorkType(type)) return work.submitWork(actor, type, params, days);
+  // Craft, gather, share, build and explore run on the GM client under the actor's lock (players cannot read recipes or write node tokens, and an unlocked submit could lose a write to the GM's resolve); the call is relayed there.
+  if (work.isRelayedType(type)) return work.submitWork(actor, type, params, days);
   // The downtime gate. Players never bypass it; a GM submitting on someone's behalf does, and the ledger says so.
   if (spendsTime(type, params, days)) {
     const reason = downtime.gateReason(actor);
@@ -102,16 +97,8 @@ export async function submit(actor, type, params, days) {
       await downtime.noteOverride(actor, `queued a ${type} action`);
     }
   }
-  let region = type === "explore" ? needApi("submit").definitions?.region.get(params?.region) : undefined;
-  if (type === "explore" && !region && !game.user.isGM) {
-    // A player holds only the regions in play. Ask the GM again (it may just have been tagged), then say so plainly.
-    await refreshDefinitions({ force: true });
-    region = needApi("submit").definitions?.region.get(params?.region);
-    if (!region) throw new Error(`submit: there is no region "${params?.region ?? params?.regionId}" you can explore from where your characters are (a region has to be tagged on a scene one of them is on, or that you are viewing)`);
-  }
-  const scenes = type === "explore" && game.user.isGM && region ? exploration.poolFor(region) : null;
   const submitter = type === "commission" ? commissions.submitContext(actor, params) : {};
-  const checked = handler.validateSubmit({ projects: [...rawList(actor, K.projectsFlag), ...studyProjects(actor)], params, days, region, scenes, ...submitter });
+  const checked = handler.validateSubmit({ projects: [...rawList(actor, K.projectsFlag), ...studyProjects(actor)], params, days, ...submitter });
   if (!checked.ok) throw new Error(`submit: ${checked.errors.join("; ")}`);
   // Commission steps cost no days; everything else reserves at least one.
   const reserved = handler.freeOfDays && days === 0

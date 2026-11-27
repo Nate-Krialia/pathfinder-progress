@@ -10,6 +10,7 @@ import { loadDefinitions } from "../scripts/data/validate.js";
 import * as exploration from "../scripts/exploration/store.js";
 import * as gathering from "../scripts/gathering/store.js";
 import * as queue from "../scripts/queue/store.js";
+import * as work from "../scripts/queue/work.js";
 import * as audit from "../scripts/audit/store.js";
 import * as research from "../scripts/research/store.js";
 import * as gmLog from "../scripts/gm-log.js";
@@ -356,8 +357,16 @@ test("simulateExplore (GM): trips of several days scale the node count but not t
 
 // Submitting ------------------------------------------------------------------------------------------------------------
 test("a PLAYER queues days of exploring with force combat; the days are reserved and the audit stays clean", async () => {
-  const { bb } = await world({ anchors: 4 });
+  const { bb, scene } = await world({ anchors: 4 });
+  await standOn(scene, bb);
   globalThis.game.user.isGM = false;
+  globalThis.game.user.id = "u-player";
+  // A player's explore submit is relayed to the GM client (Explore hardening, finding 1): this relay runs the GM-side handler as the GM client, with the sender socketlib would report.
+  work.setSocket({ async executeAsGM(name, payload) {
+    assert.equal(name, "queueSubmit");
+    const wasGM = globalThis.game.user.isGM; globalThis.game.user.isGM = true;
+    try { return await queue.runSubmit({ ...payload, userId: "u-player" }, { socketdata: { userId: "u-player" } }).catch(error => ({ __relay: "refused", message: error.message })); } finally { globalThis.game.user.isGM = wasGM; }
+  } });
   const action = await submitExplore(bb, 3, { forceCombat: true });
   assert.deepEqual([action.daysReserved, action.params.forceCombat, action.params.region], [3, true, "oak-wood"]);
   assert.equal(bb.getFlag(M, "downtimeDays"), 3);
@@ -365,6 +374,7 @@ test("a PLAYER queues days of exploring with force combat; the days are reserved
   await assert.rejects(submitExplore(bb, 11), /at most 10 days/);
   await assert.rejects(submitExplore(bb, 2, { forceCombat: "maybe" }), /true or false/);
   globalThis.game.user.isGM = true;
+  work.setSocket(null);
   assert.deepEqual(audit.scan(), []);
   assert.equal(bb.getFlag(M, "downtimeDays"), 3);
 });
