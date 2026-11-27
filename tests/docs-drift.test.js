@@ -43,6 +43,7 @@ test("wording that disagreed with the code is gone", () => {
   assert.doesNotMatch(read("docs/06-commissions.md"), /Owner may \*\*revoke\*\* a loan/, "there is no revoke action");
   assert.doesNotMatch(read("docs/06-commissions.md"), /materials appear in crafter's inventory on accept/, "an NPC supplies at craft time");
   assert.match(read("docs/04-gathering.md"), /resolveCorpseYield/, "docs/04 says the corpse resolver has no caller");
-  for (const tab of ["Commissions", "Explore", "Workshop"]) assert.match(read("docs/11-hub-design.md"), new RegExp(`### ${tab}\\n- \\*\\*Status today \\(v0\\.22\\.0\\): a placeholder tab`), `docs/11 says ${tab} is a placeholder`);
+  assert.match(read("docs/11-hub-design.md"), /### Explore\n- \*\*Status today \(Explore slice 1\): the tab works/, "docs/11 says Explore works (slice 1)");   // updated on purpose: Explore is no longer a placeholder
+  for (const tab of ["Commissions", "Workshop"]) assert.match(read("docs/11-hub-design.md"), new RegExp(`### ${tab}\\n- \\*\\*Status today \\(v0\\.22\\.0\\): a placeholder tab`), `docs/11 says ${tab} is a placeholder`);
   assert.doesNotMatch(read("scripts/tags/state.js").split("\n").slice(0, 6).join("\n"), /never receives it/, "state.js header");
 });
