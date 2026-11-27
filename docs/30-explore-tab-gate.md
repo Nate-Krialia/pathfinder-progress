@@ -6,7 +6,7 @@ Run in a real world on PF2e 8.6.1 with a **GM window** and an **incognito Player
 
 **What the tab does** (`docs/11-hub-design.md`, Explore):
 - Region cards (name, danger pill Low / Moderate / High, "At least N days") for the regions the player holds today: a region whose scene tag is on a scene one of the party's characters is on or is viewing.
-- The player's own modifier on each skill option; a days stepper (minimum is the region's days, maximum 10, never more than the free days); **Queue N days of exploring** with a plain reason line when it is off; queued rows with **Cancel**.
+- The player's own modifier on each skill option; a days stepper (minimum is the region's days, maximum 10, never more than the free days); **Queue N days of exploring** with a plain reason line when it is off; queued rows with **Cancel**. The queue request is relayed to the GM client (as a gather is) from the Explore hardening round, so it needs a connected GM: with none the Player sees **The GM isn't connected right now, so this can't be done yet.** and nothing is queued.
 - **Search the area** with a reason line when it is off, and the server's result line afterwards. **Things you've spotted** lists NAMES only.
 - The Hub never shows a DC, odds, a charge count, a tier, or how many nodes exist or remain. Force combat is GM-only and is never set from the Hub. One whisper after an expedition resolves is a later slice and is NOT checked here.
 
@@ -94,4 +94,23 @@ Run in a real world on PF2e 8.6.1 with a **GM window** and an **incognito Player
 
 **What to do and see:**
 - Run the CLEANUP block in the GM window (it is safe to run twice).
+- You should see: each Gate G30 thing named as removed, then **nothing to remove** on a rerun.
+
+## Step 11 [GM] and [Player]: a damaged expedition record switches searching off and repair brings it back
+
+**What to do and see:**
+- [GM] run the small block the Pipeline agent provides: it keeps a copy of the setting, then adds one broken scene record named `gate-g30-broken` (a text instead of a record) to the `explorationState` setting.
+- [Player] make sure Gate G30 Hero has not searched, then click **Search the area** (`search-area`).
+- You should see: the line **Searching isn't available right now. Ask the GM.** and no other words (nothing that says why). The Hero's search is still available afterwards (no attempt was used up).
+- [GM] look at the notifications and the console.
+- You should see: one warning that the saved expedition state is damaged and a copy was kept (only one, even after a second try); the setting `tagBackup` holds one `explorationState` copy.
+- [GM] run `await game.modules.get("pathfinder-progress").api.explore.repair()`.
+- You should see: `{ repaired: true, dropped: ["gate-g30-broken"] }` and every other scene's record unchanged.
+- [Player] click **Search the area** again.
+- You should see: the normal result line (a search works again).
+
+## Step 12 [GM]: CLEANUP (repeated)
+
+**What to do and see:**
+- Run the CLEANUP block in the GM window again (it also removes `gate-g30-broken` and the `explorationState` copy in `tagBackup` if it is still there). It is safe to run twice.
 - You should see: each Gate G30 thing named as removed, then **nothing to remove** on a rerun.

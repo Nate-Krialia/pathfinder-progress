@@ -8,8 +8,8 @@ const doc = readFileSync("docs/30-explore-tab-gate.md", "utf8");
 const app = readFileSync("scripts/hub/app.js", "utf8");
 const steps = doc.split(/^## Step /m).slice(1);
 
-test("GATE 30 doc: ten steps, each a short bullet list with a 'You should see:' bullet, no runnable JS yet", () => {
-  assert.equal(steps.length, 10);
+test("GATE 30 doc: twelve steps, each a short bullet list with a 'You should see:' bullet, no runnable JS yet", () => {
+  assert.equal(steps.length, 12);
   for (const [i, section] of steps.entries()) {
     const bullets = section.split("\n").filter(l => /^- /.test(l));
     assert.ok(bullets.length >= 2, `step ${i + 1} has bullets`);
@@ -21,5 +21,5 @@ test("GATE 30 doc: ten steps, each a short bullet list with a 'You should see:' 
 
 test("GATE 30 doc: the data-action names and the quoted words are the Hub's own", () => {
   for (const name of ["select-region", "set-explore-skill", "explore-days-down", "explore-days-up", "queue-explore", "search-area", "cancel-queued"]) assert.match(app, new RegExp(`"${name}"`), `${name} is an action`);
-  for (const word of [S.closed, S.reasonNoSkill, S.exploreQueue(2), S.searchHeading, S.spottedHeading, S.spottedNone, S.pickRegion, S.searchNoScene, S.dangerPill.moderate, S.exploreMinDays(2), S.exploreQueued("Gate G30 Field", 2), S.exploreCancelled("Gate G30 Field"), S.reasonNoDays(2, 1)]) assert.ok(doc.includes(word), `the doc quotes "${word}"`);
+  for (const word of [S.closed, S.reasonNoSkill, S.exploreQueue(2), S.searchHeading, S.spottedHeading, S.spottedNone, S.pickRegion, S.searchNoScene, S.dangerPill.moderate, S.exploreMinDays(2), S.exploreQueued("Gate G30 Field", 2), S.exploreCancelled("Gate G30 Field"), S.reasonNoDays(2, 1), "The GM isn't connected right now, so this can't be done yet.", "Searching isn't available right now. Ask the GM."]) assert.ok(doc.includes(word), `the doc quotes "${word}"`);
 });
