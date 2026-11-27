@@ -21,6 +21,7 @@ import { normalizeDisplay } from "./display.js";
 import { slotRoles } from "../data/roles.js";
 import { researchTab } from "./viewmodels-research.js";
 import { CATEGORIES, compendiumTab } from "./viewmodels-compendium.js";
+import { exploreTab } from "./viewmodels-explore.js";
 
 import { cap, downtimeGate, effectLines, plural, roleText, safeText } from "./common.js";
 export { downtimeGate, effectLines, roleText };
@@ -286,12 +287,13 @@ export function hubModel(facts, state) {
     body: state.tab === "formulae" ? { kind: "formulae", ...formulaeTab(facts, state) }
       : state.tab === "research" ? { kind: "research", ...researchTab(facts, state) }
       : state.tab === "compendium" ? { kind: "compendium", ...compendiumTab(facts, state) }
+      : state.tab === "explore" ? { kind: "explore", ...exploreTab(facts, state) }
       : { kind: "placeholder", text: S.comingLater, tab: HUB.tabs.find(t => t.id === state.tab)?.label ?? "" },
     liveLabel: S.liveRegionLabel
   };
 }
 
-export const emptyState = () => ({ tab: "formulae", filter: "all", recipeId: null, picks: {}, stationId: null, projectId: null, skill: null, checkDays: 1, confirmAside: false, category: "materials", entryKey: null, showQueue: false, showDisplay: false, showSwitch: false, layout: "wide", display: normalizeDisplay(null) });
+export const emptyState = () => ({ tab: "formulae", filter: "all", recipeId: null, picks: {}, stationId: null, projectId: null, skill: null, checkDays: 1, confirmAside: false, category: "materials", entryKey: null, regionId: null, exploreSkill: null, exploreDays: null, showQueue: false, showDisplay: false, showSwitch: false, layout: "wide", display: normalizeDisplay(null) });
 
 /** When the viewed formula changes, its picks start EMPTY again (nothing is ever filled in for the player). */
 export function selectRecipe(state, recipeId) {

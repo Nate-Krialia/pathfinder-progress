@@ -31,9 +31,32 @@ const attempt = (what, fn, fallback) => {
   try { return fn(); } catch (error) { console.error(`${MODULE_ID} | the Hub could not read ${what}`, error); return fallback; }
 };
 
+const EMPTY_EXPLORE = { regions: [], queued: [], spotted: [], scene: { open: false, hasToken: null } };
+
+/**
+ * The Explore tab's facts (slice 1), read only while that tab is open. Regions are the player's own copy (no spawn table, no exploration DC). A spotted node is a name
+ * (api.explore.spotted). Of the scene only two yes-or-no facts are read: is a scene open, and does THIS character have a token on it (asked of the actor itself,
+ * `actor.getActiveTokens()`; the scene's tokens, the hidden nodes and the exploration state are never read here). `hasToken: null` means "cannot tell": the server then decides.
+ */
+function exploreFacts(api, actor, rows, defs) {
+  const regions = [...(defs?.region?.values() ?? [])].map(region => ({
+    id: region.id, name: region.name, danger: region.danger ?? null, daysRequired: region.daysRequired,
+    skills: (region.skillWhitelist ?? []).map(skill => ({ skill, label: adapter.skillLabel(skill), modifier: attempt("a skill modifier", () => adapter.getSkillModifier(actor, skill), null) }))
+  })).sort((a, b) => a.name.localeCompare(b.name));
+  const queued = rows.filter(r => r.action.type === "explore").map(r => ({
+    actionId: r.action.id, regionId: r.action.params?.region ?? null, regionName: defs?.region?.get(r.action.params?.region)?.name ?? String(r.label ?? "").replace(/^Explore: /, ""),
+    days: r.action.daysReserved ?? 0, skill: r.action.params?.skill ?? null
+  }));
+  const spotted = attempt("what you have spotted", () => api.explore.spotted(actor), []).map(({ id, name }) => ({ id, name }));
+  const open = Boolean(globalThis.canvas?.scene?.id);
+  let hasToken = null;
+  if (open) { try { const tokens = actor.getActiveTokens?.(); hasToken = Array.isArray(tokens) ? tokens.length > 0 : null; } catch { hasToken = null; } }
+  return { regions, queued, spotted, scene: { open, hasToken } };
+}
+
 export function readFacts(api, actor, state) {
   const characters = ownedCharacters().map(a => ({ id: a.id, name: a.name }));
-  if (!actor) return { actor: null, characters, projects: [], leads: [], queuedResearch: [], shares: [], compendium: null, materialInfo: {}, open: {}, queue: [], formulas: [], researching: [], recipes: {}, materials: {}, inventory: {}, met: [], learned: {}, stations: [], preview: null, days: { free: 0, reserved: 0 }, gp: 0, downtime: { open: false, participant: false }, location: { name: null, stations: [] }, definitions: "ready" };
+  if (!actor) return { actor: null, characters, explore: EMPTY_EXPLORE, projects: [], leads: [], queuedResearch: [], shares: [], compendium: null, materialInfo: {}, open: {}, queue: [], formulas: [], researching: [], recipes: {}, materials: {}, inventory: {}, met: [], learned: {}, stations: [], preview: null, days: { free: 0, reserved: 0 }, gp: 0, downtime: { open: false, participant: false }, location: { name: null, stations: [] }, definitions: "ready" };
 
   const defs = api.definitions;
   const period = attempt("the downtime period", () => api.downtime.state(), { open: false, participants: {} });
@@ -106,6 +129,7 @@ export function readFacts(api, actor, state) {
   const leads = state.tab !== "research" ? [] : attempt("the leads", () => api.research.leadsFor(actor), []).map(({ id, recipeId, name, note, source, itemKind, paused }) => ({ id, recipeId: recipeId ?? null, name, note: note ?? "", source: source ?? "gm", itemKind: itemKind ?? null, paused: Boolean(paused) }));
   const queuedResearch = rows.filter(r => r.action.type === "research").map(r => ({ actionId: r.action.id, projectId: r.action.params?.projectId, days: r.action.daysReserved ?? 0, skill: r.action.params?.skill ?? null }));
   const shares = rows.filter(r => r.action.type === "share").map(r => ({ actionId: r.action.id, kind: r.action.params?.kind, key: r.action.params?.key, name: r.action.params?.name }));
+  const explore = state.tab !== "explore" ? EMPTY_EXPLORE : attempt("the places you can explore", () => exploreFacts(api, actor, rows, defs), EMPTY_EXPLORE);
   const compendium = state.tab !== "compendium" ? null : attempt("the Compendium", () => api.compendium.view(actor), null);
   // What the properties milestone teaches about each material entry: its tag and the tag's theme (only once the character knows them) or that it is not studied yet.
   const materialInfo = {};
@@ -117,7 +141,7 @@ export function readFacts(api, actor, state) {
   }
 
   return {
-    projects, leads, queuedResearch, shares, compendium, materialInfo, open,
+    explore, projects, leads, queuedResearch, shares, compendium, materialInfo, open,
     actor: { id: actor.id, name: actor.name }, characters,
     downtime: { open: Boolean(period.open), participant: Boolean(period.participants?.[actor.id]) },
     days: { free: attempt("the days", () => api.days(actor), 0), reserved },

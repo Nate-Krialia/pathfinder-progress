@@ -125,7 +125,9 @@ export const S = {
     share: message => `Couldn't share this: ${message}`,
     cancel: message => `Couldn't cancel this: ${message}`,
     aside: message => `Couldn't put this aside: ${message}`,
-    lead: message => `Couldn't start researching: ${message}`
+    lead: message => `Couldn't start researching: ${message}`,
+    explore: message => `Couldn't queue the expedition: ${message}`,
+    search: message => `Couldn't search: ${message}`
   },
   noAnswer: "The GM didn't answer, try again",
   loadingNote: "Loading",
@@ -194,6 +196,31 @@ export const S = {
   leadResume: W.leadResume,
   leadNote: W.leadNote,
   leadStartAgain: "Pick the study up again",
+
+  // Explore tab (slice 1: the expedition, the search and what was spotted; players never see a DC, odds, a charge or how many nodes there are)
+  exploreHeading: "Where you can explore",
+  exploreNone: "There's nowhere to explore from here yet.",
+  exploreNoneLine: "Ask the GM which place your party can reach.",
+  exploreLoading: "Loading the places you can explore\u2026",
+  pickRegion: "Pick a place on the left.",
+  dangerPill: { low: "Low danger", moderate: "Moderate danger", high: "High danger" },
+  exploreMinDays: n => `At least ${n} ${n === 1 ? "day" : "days"}`,
+  exploreDaysText: n => (n === 1 ? "1 day" : `${n} days`),
+  exploreDaysNote: "The GM runs the expedition in secret.",
+  exploreQueue: n => `Queue ${n} ${n === 1 ? "day" : "days"} of exploring`,
+  reasonPickRegion: "Pick a place to explore first.",
+  exploreQueuedRow: (region, days) => `${region}: ${days === 1 ? "1 day" : `${days} days`}`,
+  exploreQueued: (region, days) => `Queued: ${region}, ${days === 1 ? "1 day" : `${days} days`}. Waiting on the GM.`,
+  exploreCancelled: region => `Cancelled: ${region}. Your days came back.`,
+  exploreFailedGeneric: "Something went wrong. Ask the GM.",
+  searchHeading: "Search the area",
+  searchButton: "Search the area",
+  searchNote: "Each character gets one search of each scene.",
+  searchNoScene: "Open the scene you're on first.",
+  searchNoToken: name => `${name} has no token on this scene.`,
+  spottedHeading: "Things you've spotted",
+  spottedNone: "Nothing spotted yet.",
+  spottedNoneLine: "Searching the area can turn things up.",
 
   // Compendium tab
   compendiumHeading: "Compendium",

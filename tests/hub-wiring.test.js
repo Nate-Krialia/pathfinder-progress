@@ -413,8 +413,10 @@ test("REAL WINDOW: HubWindow renders for real on the strict fake, and EVERY acti
     await press("toggle-display");
 
     // Tabs, the placeholders, the layout and the position.
-    await press("switch-tab", '[data-tab="explore"]');
+    await press("switch-tab", '[data-tab="commissions"]');
     assert.match(main().textContent, /Coming in a later stage/);
+    await press("switch-tab", '[data-tab="explore"]');
+    assert.match(main().textContent, /There's nowhere to explore from here yet\./, "Explore is a working tab now (slice 1): with no tagged scene there is nowhere to go");
     await press("switch-tab", '[data-tab="formulae"]');
     for (const [width, layout] of [[500, "narrow"], [900, "wide"]]) { dom.resize(app.element, width); await new Promise(resolve => setTimeout(resolve, 20)); assert.equal(root().dataset.layout, layout, `${width}px`); }
     app.setPosition({ left: 40, top: 50, width: 520, height: 610 });

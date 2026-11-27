@@ -301,7 +301,7 @@ export const HUB = {
     { id: "formulae", label: "Formulae", working: true },
     { id: "research", label: "Research", working: true },
     { id: "commissions", label: "Commissions", working: false },
-    { id: "explore", label: "Explore", working: false },
+    { id: "explore", label: "Explore", working: true },
     { id: "workshop", label: "Workshop", working: false },
     { id: "compendium", label: "Compendium", working: true }
   ],
