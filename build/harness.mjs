@@ -18,7 +18,7 @@ import { draftFor, editorModel, renderEditor } from "../scripts/editor/model.js"
 import { doneContent, pendingContent } from "../scripts/effects/card.js";
 import { flat, spread } from "../scripts/editor/blocks.js";
 import { renderTagger, taggerModel } from "../scripts/tags/model.js";
-import { BENCH, BIG_PROJECT, BOOK_ENTRIES, FORGE, LEAD, PROJECT, STAR_EFFECT, STEEL_EFFECT, UPGRADE, compendiumFacts, compendiumState, makeBook, makeFacts, makeState, researchFacts, researchState } from "../tests/hub-fixtures.js";
+import { BENCH, BIG_PROJECT, BOOK_ENTRIES, FORGE, LEAD, PROJECT, STAR_EFFECT, STEEL_EFFECT, UPGRADE, FIELD, MARSH, compendiumFacts, compendiumState, exploreFacts, exploreState, makeBook, makeFacts, makeState, researchFacts, researchState } from "../tests/hub-fixtures.js";
 
 const cssUrl = pathToFileURL(new URL("../styles/hub.css", import.meta.url).pathname).href;
 
@@ -169,6 +169,17 @@ export const SCENES = {
   researchConfirm: { facts: researchFacts({ projects: [PROJECT], leads: [] }), state: researchState({ confirmAside: true }) },
   researchClosed: { facts: researchFacts({ downtime: { open: true, participant: false } }), state: researchState({ projectId: PROJECT.id, skill: "crafting" }) },
   researchWorkshop: { facts: researchFacts({ projects: [{ ...UPGRADE, hint: "Gate Bench is already at tier level 2, but this project began at 1; put it aside to get your materials back" }, PROJECT] }), state: researchState({ projectId: UPGRADE.id }) },
+  exploreList: { facts: exploreFacts(), state: exploreState() },
+  exploreRegion: { facts: exploreFacts({ days: { free: 9, reserved: 0 } }), state: exploreState({ regionId: FIELD.id, exploreSkill: "survival" }) },
+  exploreLongRegion: { facts: exploreFacts({ days: { free: 9, reserved: 0 } }), state: exploreState({ regionId: MARSH.id, exploreSkill: "survival", exploreDays: 4 }) },
+  exploreQueued: { facts: exploreFacts({ explore: { regions: [FIELD, MARSH], queued: [{ actionId: "q1", regionId: FIELD.id, regionName: FIELD.name, days: 2, skill: "survival" }, { actionId: "q2", regionId: MARSH.id, regionName: MARSH.name, days: 3, skill: "survival" }], spotted: [], scene: { open: true, hasToken: true } }, days: { free: 4, reserved: 5 } }), state: exploreState({ regionId: FIELD.id, exploreSkill: "survival" }) },
+  exploreNoDays: { facts: exploreFacts({ days: { free: 1, reserved: 0 } }), state: exploreState({ regionId: FIELD.id, exploreSkill: "survival" }) },
+  exploreClosed: { facts: exploreFacts({ downtime: { open: false, participant: false } }), state: exploreState({ regionId: FIELD.id, exploreSkill: "survival" }) },
+  exploreNoScene: { facts: exploreFacts({ explore: { regions: [FIELD], queued: [], spotted: [], scene: { open: false, hasToken: null } } }), state: exploreState() },
+  exploreNoToken: { facts: exploreFacts({ explore: { regions: [FIELD], queued: [], spotted: [], scene: { open: true, hasToken: false } } }), state: exploreState() },
+  exploreSpotted: { facts: exploreFacts({ explore: { regions: [FIELD, MARSH], queued: [], spotted: Array.from({ length: 12 }, (_, i) => ({ id: `n${i}`, name: i === 0 ? "A Very Long Place Name That Keeps Going To See How The Spotted List Wraps In A Narrow Window" : `Gate Herb Patch ${i}` })), scene: { open: true, hasToken: true } } }), state: exploreState() },
+  exploreEmpty: { facts: exploreFacts({ explore: { regions: [], queued: [], spotted: [], scene: { open: false, hasToken: null } } }), state: exploreState() },
+  exploreLoading: { facts: exploreFacts({ explore: { regions: [], queued: [], spotted: [], scene: { open: true, hasToken: true } }, definitions: "loading" }), state: exploreState() },
   compendiumMaterials: { facts: compendiumFacts({ compendium: bookWith({ materials: manyMaterials }) }), state: compendiumState() },
   compendiumMaterial: { facts: compendiumFacts({ compendium: bookWith({ materials: manyMaterials }), shares: [{ actionId: "s1", kind: "material", key: "gate-m0" }] }), state: compendiumState({ entryKey: "gate-m0" }) },
   compendiumShareable: { facts: compendiumFacts(), state: compendiumState({ entryKey: "gate-iron" }) },
