@@ -5,6 +5,8 @@
  */
 
 export const SEARCH_TEXT = "You search the area.";
+/** What a player is told when searching is off because the GM's saved expedition state is unusable: no word about why. */
+export const SEARCH_OFF_TEXT = "Searching isn't available right now. Ask the GM.";
 export const SEARCHED_ALREADY_TEXT = "You have already searched this area.";
 
 /** Which hidden nodes does a Perception total spot? @param {Array<{ id: string, dc: number }>} nodes */

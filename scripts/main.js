@@ -344,7 +344,11 @@ Hooks.once("ready", async () => {
     /** Players: search the area your character is in (the GM client rolls your Perception). Returns { message, spotted }. */
     searchArea: actor => exploration.searchArea(actor),
     /** The Hub's Explore tab (owner or GM): what a character has spotted that still exists, names only (never a tier, a DC or a charge count). */
-    explore: { spotted: actor => spottedFor(actor, { definitions: api.definitions }) },
+    explore: {
+      spotted: actor => spottedFor(actor, { definitions: api.definitions }),
+      /** GM: put a damaged expedition state (the explorationState setting) right: only its damaged scene records are dropped, after the raw value was kept once in the tagBackup setting. { reset: true } starts it empty when its shape is unknown. */
+      repair: options => exploration.repairState(options)
+    },
     /** The shared Resource Node actor (created, or recreated with a notice, if missing). */
     ensureNodeActor: () => exploration.ensureNodeActor(),
     /** Before queueing: DC, your modifier per skill, the odds, the expected node count, and the scenes (GM only). */

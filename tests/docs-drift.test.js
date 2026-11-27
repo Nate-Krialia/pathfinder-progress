@@ -26,9 +26,10 @@ test("docs/22 lists every api.tags function (and says what repairFrozen does)", 
 
 test("docs/08 names the three repair tools and the backup keys", () => {
   const text = read("docs/08-foundry-integration.md");
-  for (const name of ["api.tags.repairFrozen", "api.editor.repair", "api.compendium.repairShared"]) assert.ok(text.includes(name), `${name} is documented`);
-  for (const key of ["ledger", "caps", "frozen", "editor", "shared"]) assert.match(text, new RegExp("`" + key + "`"), `the backup key ${key} is documented`);
-  assert.ok(keysOf("editor").includes("repair") && keysOf("compendium").includes("repairShared"), "and the APIs exist");
+  for (const name of ["api.tags.repairFrozen", "api.editor.repair", "api.compendium.repairShared", "api.explore.repair"]) assert.ok(text.includes(name), `${name} is documented`);
+  for (const key of ["ledger", "caps", "frozen", "editor", "shared", "explorationState"]) assert.match(text, new RegExp("`" + key + "`"), `the backup key ${key} is documented`);
+  assert.ok(keysOf("editor").includes("repair") && keysOf("compendium").includes("repairShared") && keysOf("explore").includes("repair"), "and the APIs exist");
+  assert.match(text, /Lock order[\s\S]*`explorationState`[\s\S]*expedition submit/, "docs/08 states the lock order with the expedition submit and explorationState");
 });
 
 test("wording that disagreed with the code is gone", () => {

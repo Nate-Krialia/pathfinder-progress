@@ -7,7 +7,8 @@
  * Preparing a scene NEVER launches or activates it.
  */
 import * as gmLog from "../gm-log.js";
-import { EXPLORATION, MODULE_ID, NODE_ACTOR, NODE_FLAG, QUEUE_KEYS } from "../config.js";
+import { EXPLORATION, MODULE_ID, NODE_ACTOR, NODE_FLAG, QUEUE_KEYS, TAGS } from "../config.js";
+import { backUpOnce, reportDamaged } from "../backup.js";
 import * as adapter from "../adapter/pf2e.js";
 import { loadDefinitions } from "../data/validate.js";
 import { DEFINITION_KINDS } from "../data/schemas.js";
@@ -16,12 +17,12 @@ import { pickSkill } from "../gathering/resolve.js";
 import { exploreOdds, planExpedition, rollEncounter, simulateExpeditions } from "./plan.js";
 import { anchorTokenData, nodeTokenData, occupyUpdate, randomPositions, revealUpdate, vacateUpdate } from "./tokens.js";
 import { formatGmSummary } from "./summary.js";
-import { unwrap } from "../queue/relay.js";
+import { refusal, unwrap } from "../queue/relay.js";
 import { undoAll } from "../queue/common.js";
 import { esc } from "../queue/review.js";
 import { actorKey, withLock, withLocks } from "../queue/lock.js";
 import { noteNodesFound } from "../compendium/store.js";
-import { SEARCHED_ALREADY_TEXT, SEARCH_TEXT, searchMessage, spottedIds } from "./search.js";
+import { SEARCHED_ALREADY_TEXT, SEARCH_OFF_TEXT, SEARCH_TEXT, searchMessage, spottedIds } from "./search.js";
 
 /** A request that can never succeed as stated (the region no longer exists, the skill is not allowed). The queue refunds these. */
 export class ExploreRefused extends Error {}
@@ -62,9 +63,45 @@ export async function untagScene(scene, tag) {
 // expedition is kept in a scene flag or shown in chat. (Foundry cannot enforce read access to settings or
 // flags: this keeps the information out of every screen, which is an honor system, like recipe visibility.)
 const emptySceneState = () => ({ encounter: null, prepared: [], searches: {}, revealed: [], depleted: [] });
+const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const rawState = () => game.settings.get(MODULE_ID, EXPLORATION.stateSetting);
+
+/** What is wrong with the stored expedition state (plain sentences; empty = fine). Nothing saved is fine. */
+export function stateProblems(raw) {
+  if (raw === undefined || raw === null) return [];
+  if (!isRecord(raw)) return ["the saved expedition state is not a list of scenes (an unknown shape)"];
+  const broken = Object.entries(raw).filter(([, entry]) => !isRecord(entry)).map(([id]) => id);
+  return broken.length ? [`${broken.length} scene record(s) are not records`] : [];
+}
+
+/** A damaged state is refused for every WRITE (it is never read as empty and then overwritten). Players never see this text: runSearch turns it into a plain refusal for them. */
+export class ExplorationStateDamaged extends Error {
+  constructor(problems) {
+    super(`The saved expedition state is damaged (${problems.join("; ")}), so nothing about expeditions or searches can be saved until it is repaired. A copy is kept once in the "${TAGS.backupSetting}" setting under "explorationState". api.explore.repair() puts it right (it drops only the damaged records; { reset: true } starts it empty when its shape is unknown).`);
+    this.name = "ExplorationStateDamaged";
+  }
+}
+
+let damageSaid = false;
+/** Keep the raw copy once (outside the lock) and tell the GM once per damaged load, in plain words. A player's client does neither (it cannot write a world setting). */
+async function noticeDamaged(raw, problems) {
+  if (!game.user.isGM) return;
+  if (damageSaid) { await backUpOnce("explorationState", raw, "expedition state"); return; }
+  damageSaid = true;
+  await reportDamaged({
+    kind: "explorationState", what: "expedition state", raw, problems,
+    consoleText: "the saved expedition state is damaged: no search or expedition can be saved until it is repaired",
+    note: "The saved expedition state is damaged, so searches and expeditions are switched off until it is repaired. A copy was kept. api.explore.repair() drops only the damaged records ({ reset: true } starts it empty when its shape is unknown)."
+  });
+}
+
+/** For READING: a damaged state reads as empty here (nothing can be written, see changeSceneState), and the GM is told once. */
 const readAllState = () => {
-  const raw = game.settings.get(MODULE_ID, EXPLORATION.stateSetting);
-  return raw && typeof raw === "object" && !Array.isArray(raw) ? structuredClone(raw) : {};
+  const raw = rawState();
+  const problems = stateProblems(raw);
+  if (problems.length) { noticeDamaged(raw, problems).catch(() => {}); return {}; }
+  damageSaid = false;
+  return isRecord(raw) ? structuredClone(raw) : {};
 };
 export const sceneState = sceneId => ({ ...emptySceneState(), ...(readAllState()[sceneId] ?? {}) });
 const isEmptyState = s => s.encounter === null && !s.prepared.length && !Object.keys(s.searches).length && !s.revealed.length && !s.depleted.length;
@@ -75,14 +112,47 @@ const isEmptyState = s => s.encounter === null && !s.prepared.length && !Object.
  * so it sits innermost (after node and actor). A failure path undoes only its OWN part of the state (see the callers), never a whole earlier snapshot.
  */
 export const EXPLORATION_STATE_LOCK = "explorationState";
-function changeSceneState(sceneId, fn) {
+async function changeSceneState(sceneId, fn) {
+  await assertStateWritable();
   return withLock(EXPLORATION_STATE_LOCK, async () => {
-    const all = readAllState();
+    const raw = rawState();
+    const problems = stateProblems(raw);
+    if (problems.length) throw new ExplorationStateDamaged(problems);          // damaged while we waited for the lock: the next attempt takes the backup
+    const all = isRecord(raw) ? structuredClone(raw) : {};
     const next = fn({ ...emptySceneState(), ...(all[sceneId] ?? {}) }, sceneId in all);
     if (next === undefined) return;
     if (next === null) delete all[sceneId];
     else all[sceneId] = next;
     await game.settings.set(MODULE_ID, EXPLORATION.stateSetting, all);
+  });
+}
+
+/** Refuse (before anything else is touched) when the stored state is damaged; the raw copy is kept once, BEFORE any lock (the backup is its own leaf lock). */
+export async function assertStateWritable() {
+  const raw = rawState();
+  const problems = stateProblems(raw);
+  if (!problems.length) return;
+  await noticeDamaged(raw, problems);
+  throw new ExplorationStateDamaged(problems);
+}
+
+/**
+ * GM: put a damaged expedition state right by keeping only its sound scene records. The raw value is kept in the backup first (once; outside the lock). A healthy or unset state is left alone.
+ * An unknown outer shape cannot be salvaged scene by scene: that is refused unless { reset: true } (it then starts empty; the raw copy stays in the backup).
+ */
+export async function repairState({ reset = false } = {}) {
+  requireGM("explore.repair");
+  const first = rawState();
+  if (!stateProblems(first).length) return { repaired: false, dropped: [] };
+  await backUpOnce("explorationState", first, "expedition state");
+  return withLock(EXPLORATION_STATE_LOCK, async () => {
+    const raw = rawState();
+    if (!stateProblems(raw).length) return { repaired: false, dropped: [] };
+    if (!isRecord(raw) && !reset) throw new Error(`The saved expedition state has an unknown shape, so there is nothing to salvage scene by scene. A copy is kept in the "${TAGS.backupSetting}" setting. api.explore.repair({ reset: true }) starts it empty.`);
+    const dropped = isRecord(raw) ? Object.keys(raw).filter(id => !isRecord(raw[id])) : [];
+    await game.settings.set(MODULE_ID, EXPLORATION.stateSetting, isRecord(raw) ? Object.fromEntries(Object.entries(raw).filter(([id]) => !dropped.includes(id))) : {});
+    damageSaid = false;
+    return { repaired: true, dropped };
   });
 }
 
@@ -270,6 +340,7 @@ export async function resetSearches(scene) {
 export async function clearMap(scene) {
   requireGM("clearMap");
   const doc = sceneOf(scene);
+  await assertStateWritable();         // a damaged expedition state is refused BEFORE a token is deleted (a half-done clear cannot be undone)
   const nodeActorId = game.settings.get(MODULE_ID, NODE_ACTOR.setting) || null;
   const tokens = [...doc.tokens].map(t => ({ t, record: readRecord(t) })).filter(({ record }) => record && record.state !== "anchor");
   const mine = tokens.filter(({ t, record }) => record.source === "explored" || (nodeActorId && t.actorId === nodeActorId));
@@ -479,10 +550,16 @@ export async function runSearch({ actorId, sceneId, userId }) {
 
   // The attempt is claimed first (a crash cannot give a free retry), and the check and the claim are ONE step under the lock: two searches by one character at once make one attempt.
   let alreadySearched = false;
-  await changeSceneState(scene.id, state => {
-    if (state.searches[actor.id]) { alreadySearched = true; return undefined; }
-    return { ...state, searches: { ...state.searches, [actor.id]: Date.now() } };
-  });
+  try {
+    await changeSceneState(scene.id, state => {
+      if (state.searches[actor.id]) { alreadySearched = true; return undefined; }
+      return { ...state, searches: { ...state.searches, [actor.id]: Date.now() } };
+    });
+  } catch (error) {
+    // A damaged expedition state: nothing was rolled or used up. A player gets a plain refusal (no word about why); a GM gets the real one.
+    if (error instanceof ExplorationStateDamaged && !user.isGM) throw refusal(SEARCH_OFF_TEXT);
+    throw error;
+  }
   if (alreadySearched) return { message: SEARCHED_ALREADY_TEXT, spotted: [] };
 
   const { total, natural } = await adapter.rollPerception(actor, { createMessage: false });

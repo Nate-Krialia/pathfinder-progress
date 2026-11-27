@@ -148,3 +148,89 @@ test("SEARCH LOCK: the knownNodes write waits for the actor's lock", async () =>
   assert.deepEqual((await running).spotted, ["Herb Patch A"]);
   assert.equal(known(w).length, 1);
 });
+
+// Finding 3 -------------------------------------------------------------------------------------------------------------------------------------------
+const STATE = "explorationState";
+const setRaw = (w, value) => { env.values[STATE] = value; };
+const backups = () => (env.values.tagBackup ?? {});
+const SEARCH_OFF = "Searching isn't available right now. Ask the GM.";
+const quiet = async fn => { const log = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = log; } };
+
+async function damagedWorld(raw = "a string where the scenes should be") {
+  const w = await world({ downtime: 12 });
+  await addNode(w.table, { revealed: false, perceptionDC: 5 }, { name: "Herb Patch A" });
+  w.ann.perceptionRolls.push(roll(60));
+  setRaw(w, raw);
+  return w;
+}
+
+test("DAMAGED STATE: a search by a player is refused in plain words, uses nothing up, reveals nothing, and the damaged value is not overwritten", async () => {
+  const w = await damagedWorld();
+  const warned = []; globalThis.ui.notifications.warn = m => warned.push(m);
+  const result = await quiet(() => as(w.gm, () => handler("search").call(fromSocket(w.annUser.id), { actorId: w.ann.id, sceneId: w.table.id })));
+  assert.deepEqual(result, { __relay: "refused", message: SEARCH_OFF });
+  assert.doesNotMatch(result.message, /damag|broken|corrupt/i, "a player never sees the word damaged");
+  assert.equal(env.values[STATE], "a string where the scenes should be", "the damaged value is untouched");
+  assert.deepEqual(known(w), []);
+  assert.equal(w.ann.perceptionRolls.length, 1, "no Perception roll was spent");
+  assert.equal(Object.keys(backups()).join(), "explorationState", "one copy of the raw value was kept");
+  assert.equal(JSON.parse(backups().explorationState), "a string where the scenes should be");
+  assert.equal(warned.length, 1, "the GM was told, once");
+  assert.match(warned[0], /expedition state is damaged/);
+  // a second and third attempt: still refused, still one backup, still one warning
+  for (let i = 0; i < 2; i++) await quiet(() => as(w.gm, () => handler("search").call(fromSocket(w.annUser.id), { actorId: w.ann.id, sceneId: w.table.id })));
+  assert.equal(warned.length, 1, "told once, not on every attempt");
+  assert.equal(Object.keys(backups()).length, 1);
+  // damaged again in a different way: the FIRST copy is still the one kept (a backup is never replaced)
+  setRaw(w, "a different damage");
+  await quiet(() => as(w.gm, () => handler("search").call(fromSocket(w.annUser.id), { actorId: w.ann.id, sceneId: w.table.id })));
+  assert.equal(JSON.parse(backups().explorationState), "a string where the scenes should be");
+  globalThis.ui.notifications.warn = () => {};
+});
+
+test("DAMAGED STATE: clear map and reset searches refuse (clear map before it deletes a token), and nothing is overwritten", async () => {
+  const w = await damagedWorld([1, 2, 3]);
+  const tokensBefore = w.table.tokens.length;
+  await quiet(async () => {
+    await assert.rejects(as(w.gm, () => api().clearMap(w.table)), /expedition state is damaged/);
+    await assert.rejects(as(w.gm, () => api().resetSearches(w.table)), /expedition state is damaged/);
+  });
+  assert.deepEqual(env.values[STATE], [1, 2, 3], "not overwritten");
+  assert.equal(w.table.tokens.length, tokensBefore, "clear map deleted no token");
+  assert.equal(Object.keys(backups()).length, 1, "one backup only");
+});
+
+test("DAMAGED STATE: a scene record that is not a record is damage too, and repair keeps the sound scenes and drops the broken one", async () => {
+  const w = await damagedWorld({ good: { searches: { a1: 5 } }, broken: "oops" });
+  await quiet(() => assert.rejects(as(w.gm, () => api().resetSearches(w.table)), /damaged/));
+  const result = await as(w.gm, () => api().explore.repair());
+  assert.deepEqual(result, { repaired: true, dropped: ["broken"] });
+  assert.deepEqual(env.values[STATE], { good: { searches: { a1: 5 } } });
+  assert.equal(JSON.parse(backups().explorationState).broken, "oops", "the raw copy was kept first");
+  assert.deepEqual(await as(w.gm, () => api().explore.repair()), { repaired: false, dropped: [] }, "a healthy state is left alone");
+  // and searching works again (the search the GM roll above spent no attempt)
+  const found = await as(w.gm, () => handler("search").call(fromSocket(w.annUser.id), { actorId: w.ann.id, sceneId: w.table.id }));
+  assert.deepEqual(found.spotted, ["Herb Patch A"]);
+});
+
+test("DAMAGED STATE: an unknown outer shape is not salvaged unless { reset: true }; players cannot repair", async () => {
+  const w = await damagedWorld("garbage");
+  await assert.rejects(as(w.annUser, () => api().explore.repair()), /GM only/);
+  await assert.rejects(as(w.gm, () => api().explore.repair()), /unknown shape[\s\S]*repair\(\{ reset: true \}\)/);
+  assert.equal(env.values[STATE], "garbage");
+  assert.deepEqual(await as(w.gm, () => api().explore.repair({ reset: true })), { repaired: true, dropped: [] });
+  assert.deepEqual(env.values[STATE], {});
+  assert.equal(JSON.parse(backups().explorationState), "garbage", "the raw copy stays in the backup");
+});
+
+test("DAMAGED STATE: a healthy or unset state behaves exactly as before (no backup, no warning)", async () => {
+  const w = await world({ downtime: 12 });
+  await addNode(w.table, { revealed: false, perceptionDC: 5 }, { name: "Herb Patch A" });
+  w.ann.perceptionRolls.push(roll(60));
+  const warned = []; globalThis.ui.notifications.warn = m => warned.push(m);
+  const found = await as(w.gm, () => handler("search").call(fromSocket(w.annUser.id), { actorId: w.ann.id, sceneId: w.table.id }));
+  assert.deepEqual(found.spotted, ["Herb Patch A"]);
+  assert.deepEqual(Object.keys(backups()), []);
+  assert.deepEqual(warned, []);
+  globalThis.ui.notifications.warn = () => {};
+});
