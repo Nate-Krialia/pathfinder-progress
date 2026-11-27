@@ -10,6 +10,7 @@ import * as auditStore from "./audit/store.js";
 import * as queueStore from "./queue/store.js";
 import { openReview, refreshReview } from "./queue/review-app.js";
 import * as exploration from "./exploration/store.js";
+import { spottedFor } from "./exploration/spotted.js";
 import * as commissions from "./commissions/store.js";
 import * as downtime from "./downtime/store.js";
 import { installSocketHooks, socketStatus } from "./socket.js";
@@ -342,6 +343,8 @@ Hooks.once("ready", async () => {
     socketStatus: () => socketStatus(),
     /** Players: search the area your character is in (the GM client rolls your Perception). Returns { message, spotted }. */
     searchArea: actor => exploration.searchArea(actor),
+    /** The Hub's Explore tab (owner or GM): what a character has spotted that still exists, names only (never a tier, a DC or a charge count). */
+    explore: { spotted: actor => spottedFor(actor, { definitions: api.definitions }) },
     /** The shared Resource Node actor (created, or recreated with a notice, if missing). */
     ensureNodeActor: () => exploration.ensureNodeActor(),
     /** Before queueing: DC, your modifier per skill, the odds, the expected node count, and the scenes (GM only). */
