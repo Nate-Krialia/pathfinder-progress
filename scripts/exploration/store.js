@@ -19,7 +19,7 @@ import { formatGmSummary } from "./summary.js";
 import { unwrap } from "../queue/relay.js";
 import { undoAll } from "../queue/common.js";
 import { esc } from "../queue/review.js";
-import { withLock } from "../queue/lock.js";
+import { actorKey, withLock, withLocks } from "../queue/lock.js";
 import { noteNodesFound } from "../compendium/store.js";
 import { SEARCHED_ALREADY_TEXT, SEARCH_TEXT, searchMessage, spottedIds } from "./search.js";
 
@@ -493,19 +493,23 @@ export async function runSearch({ actorId, sceneId, userId }) {
 
   if (spottedNodes.length) {
     const now = Date.now();
-    const known = listOf(actor.getFlag(MODULE_ID, "knownNodes"));
     const entries = spottedNodes.map(n => ({ sceneId: scene.id, tokenId: n.id, name: n.token.name, nodeType: n.record.nodeType, tier: n.record.tier, at: now }));
     const revealedRows = entries.map(e => ({ tokenId: e.tokenId, name: e.name, nodeType: e.nodeType, by: actor.name, at: now }));
-    await changeSceneState(scene.id, state => ({ ...state, revealed: [...state.revealed, ...revealedRows] }));
-    try {
-      await actor.update({ [`flags.${MODULE_ID}.knownNodes`]: [...known, ...entries] });
-      await scene.updateEmbeddedDocuments("Token", spottedNodes.map(n => revealUpdate(n.id, actor.name)));
-    } catch (error) {
-      await actor.update({ [`flags.${MODULE_ID}.knownNodes`]: known }).catch(() => {});
-      // take back only the rows this search added (the search's own claim stays: the attempt was used)
-      await changeSceneState(scene.id, state => ({ ...state, revealed: state.revealed.filter(r => !(r.at === now && revealedRows.some(own => own.tokenId === r.tokenId))) })).catch(() => {});
-      throw error;
-    }
+    // The character's knownNodes list is read, changed and written under the ACTOR's lock (two searches by one character on two scenes at once used to drop an entry). Lock order: the actor lock first,
+    // then the explorationState leaf lock inside it (changeSceneState); the actor lock is never taken inside that one.
+    await withLocks([actorKey(actor)], async () => {
+      const known = listOf(actor.getFlag(MODULE_ID, "knownNodes"));
+      await changeSceneState(scene.id, state => ({ ...state, revealed: [...state.revealed, ...revealedRows] }));
+      try {
+        await actor.update({ [`flags.${MODULE_ID}.knownNodes`]: [...known, ...entries] });
+        await scene.updateEmbeddedDocuments("Token", spottedNodes.map(n => revealUpdate(n.id, actor.name)));
+      } catch (error) {
+        await actor.update({ [`flags.${MODULE_ID}.knownNodes`]: known }).catch(() => {});
+        // take back only the rows this search added (the search's own claim stays: the attempt was used)
+        await changeSceneState(scene.id, state => ({ ...state, revealed: state.revealed.filter(r => !(r.at === now && revealedRows.some(own => own.tokenId === r.tokenId))) })).catch(() => {});
+        throw error;
+      }
+    });
     await noteNodesFound(globalThis.game?.modules?.get?.(MODULE_ID)?.api?.definitions, actor, spottedNodes.map(n => ({ nodeType: n.record.nodeType, region: n.record.region })));   // best-effort
   }
 

@@ -6,7 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { as, env, getApi, pendingOf, snapshot, world } from "./fake-world.js";
+import { addNode, as, env, getApi, pendingOf, snapshot, world } from "./fake-world.js";
 
 const api = () => getApi();
 const M = "pathfinder-progress";
@@ -109,4 +109,42 @@ test("EXPLORE SUBMIT LOCK: two submits and a GM resolve of the same character at
   assert.equal(resolved.status, "resolved");
   assert.deepEqual(explores(w).map(a => a.id).sort(), [b.id, c.id].sort(), "both new expeditions are queued and the resolved one is gone");
   assert.equal(await free(w), 12 - 2 - 2 - 3, "the days add up: the resolved expedition spent its 2, the other two hold 5");
+});
+
+// Finding 2 -------------------------------------------------------------------------------------------------------------------------------------------
+const roll = total => ({ total, dice: [{ faces: 20, results: [{ result: 15, active: true }] }], options: {} });
+const known = w => w.ann.getFlag(M, "knownNodes") ?? [];
+
+test("SEARCH LOCK: two searches by one character on two scenes at once keep both knownNodes entries", async () => {
+  const w = await world({ downtime: 12 });
+  await w.other.createEmbeddedDocuments("Token", [{ name: "Ann", actorId: w.ann.id, x: 0, y: 0 }]);          // Ann stands on both scenes
+  await addNode(w.table, { revealed: false, perceptionDC: 5 }, { name: "Herb Patch A" });
+  await addNode(w.other, { revealed: false, perceptionDC: 5 }, { name: "Herb Patch B" });
+  w.ann.perceptionRolls.push(roll(60), roll(60));
+  const restore = slowWrites(w.ann, 25);
+  const [a, b] = await Promise.all([
+    as(w.gm, () => handler("search").call(fromSocket(w.annUser.id), { actorId: w.ann.id, sceneId: w.table.id })),
+    as(w.gm, () => handler("search").call(fromSocket(w.annUser.id), { actorId: w.ann.id, sceneId: w.other.id }))
+  ]);
+  restore();
+  assert.deepEqual([a.spotted, b.spotted], [["Herb Patch A"], ["Herb Patch B"]]);
+  assert.deepEqual(known(w).map(n => n.name).sort(), ["Herb Patch A", "Herb Patch B"], "both nodes are in the character's list");
+});
+
+test("SEARCH LOCK: the knownNodes write waits for the actor's lock", async () => {
+  const w = await world({ downtime: 12 });
+  await addNode(w.table, { revealed: false, perceptionDC: 5 }, { name: "Herb Patch A" });
+  w.ann.perceptionRolls.push(roll(60));
+  const { actorKey, withLock } = await import("../scripts/queue/lock.js");
+  let release;
+  const held = withLock(actorKey(w.ann), () => new Promise(r => { release = r; }));
+  await tick(0);
+  let done = false;
+  const running = as(w.gm, () => handler("search").call(fromSocket(w.annUser.id), { actorId: w.ann.id, sceneId: w.table.id })).then(r => { done = true; return r; });
+  await tick(40);
+  assert.equal(done, false, "the search waits while something else holds the actor's lock");
+  assert.deepEqual(known(w), []);
+  release(); await held;
+  assert.deepEqual((await running).spotted, ["Herb Patch A"]);
+  assert.equal(known(w).length, 1);
 });
