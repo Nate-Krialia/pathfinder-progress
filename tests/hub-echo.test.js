@@ -100,3 +100,26 @@ flows("a line still clears when something ELSE changes the queue afterwards (the
   await settle();
   assert.equal(live(), "", "the line goes when the queue changes from elsewhere");
 });
+
+// Explore tab (slice 1): the queued line and the row survive the update echo of our own write -----------------------------------------------------------
+for (const delay of DELAYS) {
+  test(`ECHO ${delay}ms: queue an expedition and cancel it: the line and the row survive the update echo`, async () => {
+    const w = await player();
+    await as(w.gm, () => api().tagScene(w.table, "oak-wood"));
+    await as(w.annUser, () => api().definitions.refresh());
+    globalThis.canvas.scene = w.table;
+    const ui = await openWithEcho(w, delay, "explore");
+    try {
+      await ui.press("select-region", '[data-region="oak-wood"]');
+      await ui.press("set-explore-skill", '[data-skill="survival"]');
+      await ui.press("queue-explore");
+      await ui.settle();
+      assert.match(ui.live(), /^Queued: Oak Wood, \d+ days?\. Waiting on the GM\.$/, "the line is still there after the echo");
+      assert.match(ui.main(), /Oak Wood: \d+ days?/);
+      await ui.press("cancel-queued");
+      await ui.settle();
+      assert.match(ui.live(), /^Cancelled: Oak Wood\. Your days came back\.$/);
+      assert.doesNotMatch(ui.main(), /Oak Wood: \d+ days?/);
+    } finally { globalThis.canvas.scene = null; await ui.finish(); }
+  });
+}

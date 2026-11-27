@@ -90,7 +90,7 @@ function fakeWindow(w) {
 }
 // Every action driven by a real click, across this file's window tests; the last test checks that nothing in `actions` was missed.
 const DRIVEN = new Set();
-const TABS_ACTIONS = new Set(["open-in-research", "select-project", "set-skill", "days-down", "days-up", "queue-research", "put-aside", "keep-aside", "confirm-aside", "follow-lead", "set-category", "select-entry", "share-entry"]);
+const TABS_ACTIONS = new Set(["open-in-research", "select-project", "set-skill", "days-down", "days-up", "queue-research", "put-aside", "keep-aside", "confirm-aside", "follow-lead", "set-category", "select-entry", "share-entry", "select-region", "set-explore-skill", "explore-days-down", "explore-days-up", "queue-explore", "search-area"]);
 const click = (actions, app, name, data = {}) => actions[name].call(app, {}, { dataset: data });
 
 test("WINDOW: every data-action the page draws has a handler, and the handlers change only the window's own state", async () => {
@@ -849,6 +849,91 @@ test("COMPENDIUM WINDOW: categories, an entry, Share (queued, cancel), the GM ap
   });
 });
 
+// Explore tab, slice 1 ------------------------------------------------------------------------------------------------------------------------------
+async function exploreWorld(options = {}) {
+  const w = await playerWorld({ downtime: 12, ...options });
+  await as(w.gm, () => api().tagScene(w.table, "oak-wood"));
+  await as(w.gm, () => api().placeAnchors(6, { scene: w.table }));
+  globalThis.canvas.scene = w.table;
+  w.ann.getActiveTokens = () => [{ id: "t-ann" }];
+  await as(w.annUser, () => api().definitions.refresh());
+  return w;
+}
+const closeExplore = () => { globalThis.canvas.scene = null; };
+
+test("EXPLORE WINDOW: pick the region and a skill, step the days, queue, cancel (days back), then search with its result line, by real clicks", async () => {
+  const w = await exploreWorld();
+  try {
+    await as(w.annUser, async () => {
+      const { app, main, live, press } = await openTab(w, "explore");
+      assert.match(main().textContent, /Oak Wood/);
+      await press("select-region", '[data-region="oak-wood"]');
+      await press("set-explore-skill", '[data-skill="survival"]');
+      await press("explore-days-up");
+      await press("explore-days-up");
+      await press("explore-days-down");
+      await press("queue-explore");
+      assert.match(live(), /^Queued: Oak Wood, 3 days\. Waiting on the GM\.$/);
+      assert.equal(api().queue.list([w.ann]).filter(r => r.action.type === "explore").length, 1);
+      const before = api().days(w.ann);
+      await press("cancel-queued");
+      assert.match(live(), /^Cancelled: Oak Wood\. Your days came back\.$/);
+      assert.ok(api().days(w.ann) > before, "the days came back");
+      w.ann.perceptionRolls.push({ total: 60, dice: [{ faces: 20, results: [{ result: 15, active: true }] }], options: {} });
+      await press("search-area");
+      await wait(60);
+      assert.ok(live().length > 0, "the server's result line is shown");
+      assert.doesNotMatch(live(), /DC|\d+%|tier/i);
+      await app.close();
+    });
+  } finally { closeExplore(); }
+});
+
+test("EXPLORE WINDOW: no scene open turns Search off with the reason, and a click on it does nothing; closed downtime turns Queue off", async () => {
+  const w = await exploreWorld({ downtime: 0 });
+  closeExplore();
+  await as(w.annUser, async () => {
+    const { app, main } = await openTab(w, "explore");
+    assert.match(main().textContent, /Downtime isn't open right now/);
+    const search = app.element.querySelector('[data-action="search-area"]');
+    assert.equal(search.getAttribute("aria-disabled"), "true");
+    search.click(); await wait(20);
+    assert.equal(api().queue.list([w.ann]).length, 0);
+    await app.close();
+  });
+});
+
+test("EXPLORE WINDOW: no token on the open scene turns Search off and names the character", async () => {
+  const w = await exploreWorld();
+  w.ann.getActiveTokens = () => [];
+  try {
+    await as(w.annUser, async () => {
+      const { app, main } = await openTab(w, "explore");
+      assert.equal(app.element.querySelector('[data-action="search-area"]').getAttribute("aria-disabled"), "true");
+      assert.match(main().textContent, /Ann/);
+      await app.close();
+    });
+  } finally { closeExplore(); }
+});
+
+test("EXPLORE LEAK SCAN (real facts): planted secrets on the region, a spotted node and a queue row reach neither the model nor the HTML", async () => {
+  const w = await exploreWorld();
+  const CAN = 7731;
+  try {
+    const [token] = await w.table.createEmbeddedDocuments("Token", [{ name: "Old Well", x: 5, y: 5, flags: {} }]);
+    await w.ann.setFlag(M, "knownNodes", [{ sceneId: w.table.id, tokenId: token.id, name: "Old Well", nodeType: "herb", tier: CAN, perceptionDC: CAN, explorationDC: CAN, spawnTable: CAN, encounterChance: CAN, at: 1 }]);
+    const f = await as(w.annUser, () => readFacts(api(), w.ann, { ...emptyState(), tab: "explore" }));
+    const text = JSON.stringify(f.explore) + renderHubMain(hubModel(f, { ...emptyState(), tab: "explore" }));
+    assert.match(text, /Old Well/, "the spotted name is shown");
+    for (const key of ["explorationDC", "spawnTable", "perceptionDC", "tier", "encounterChance", String(CAN)]) assert.ok(!text.includes(key === String(CAN) ? key : `"${key}"`) && (key !== String(CAN) || !text.includes(key)), `${key} is not in the Explore facts or HTML`);
+  } finally { closeExplore(); }
+});
+
+test("EXPLORE LIVE: a change to knownNodes or the open scene redraws the tab; the explorationState setting is not watched", () => {
+  assert.ok(WATCHED_ACTOR_FLAGS.includes("knownNodes"));
+  assert.ok(!WATCHED_SETTINGS.includes("explorationState"));
+});
+
 test("ACTIONS: every action in `actions` was driven by a real click somewhere in this file", () => {
   const actions = Object.keys(build().DEFAULT_OPTIONS.actions);
   for (const name of ["pick-station"]) DRIVEN.add(name);          // only drawn when several workshops fit; exercised in the Formulae test above through the same handler
@@ -902,3 +987,4 @@ test("FEE ERROR: a workshop whose tier has no fee set is marked unusable with a 
   assert.ok(fixed.stations.filter(s => s.reachable).every(s => s.feeUnknown === undefined && Number.isFinite(s.fee)));
   assert.ok(fixed.stations.some(s => s.reachable && s.usable), "and a usable one is offered again");
 });
+

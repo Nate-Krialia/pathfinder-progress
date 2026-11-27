@@ -11,6 +11,8 @@ import { renderHubMain, rootAttributes } from "./render.js";
 import { craftRequest, emptyState, hubModel, openProject, pickMaterial, selectEntry, selectProject, selectRecipe, setCategory, setSkill, stepDays } from "./viewmodels.js";
 import { researchRequest } from "./viewmodels-research.js";
 import { shareRequest } from "./viewmodels-compendium.js";
+import { exploreRequest, exploreTab, selectRegion, selectedRegionId, setExploreSkill, stepExploreDays } from "./viewmodels-explore.js";
+import { safeText } from "./common.js";
 import { installHubHooks } from "./live.js";
 
 export const HUB_ID = `${MODULE_ID}-hub`;
@@ -73,6 +75,13 @@ export function build() {
         "set-category"(event, target) { return this.#replace(setCategory(this.hubState, target.dataset.category)); },
         "select-entry"(event, target) { return this.#replace(selectEntry(this.hubState, target.dataset.entry)); },
         "share-entry"() { return this.#guarded("share-entry", () => this.#shareEntry()); },
+        // Explore (slice 1)
+        "select-region"(event, target) { return this.#replace(selectRegion(this.hubState, target.dataset.region)); },
+        "set-explore-skill"(event, target) { return this.#replace(setExploreSkill(this.hubState, target.dataset.skill)); },
+        "explore-days-down"() { return this.#stepExplore(-1); },
+        "explore-days-up"() { return this.#stepExplore(1); },
+        "queue-explore"() { return this.#guarded("queue-explore", () => this.#queueExplore()); },
+        "search-area"() { return this.#guarded("search-area", () => this.#searchArea()); },
         // Placeholder: the button is aria-disabled and says why; nothing happens.
         "ask-crafter"() {}
       }
@@ -330,6 +339,37 @@ export function build() {
       }
     }
 
+    #stepExplore(delta) {
+      const { facts } = this.#compose();
+      const region = facts.explore.regions.find(r => r.id === selectedRegionId(facts, this.hubState));
+      if (region) this.#replace(stepExploreDays(this.hubState, delta, region, facts.days.free));
+    }
+
+    async #queueExplore() {
+      const { facts } = this.#compose();
+      const request = exploreRequest(facts, this.hubState);
+      if (!request) return;                                      // an aria-disabled button never gets here; this is the belt to that brace
+      try {
+        // forceCombat is never sent from the Hub: it is a GM tool.
+        const action = await this.api.queue.submit(this.actor, "explore", { region: request.region, skill: request.skill }, request.days);
+        this.hubState = { ...this.hubState, exploreDays: null };
+        this.#announce({ text: S.exploreQueued(request.name, action?.daysReserved ?? request.days), kind: "queued", actionId: action?.id ?? null, seen: false });
+      } catch (error) {
+        this.#announce({ text: S.failed.explore(safeText(error.message, S.exploreFailedGeneric)), kind: "error" });
+      }
+    }
+
+    async #searchArea() {
+      const { facts } = this.#compose();
+      if (exploreTab(facts, this.hubState).search.button.disabled) return;      // an aria-disabled button never gets here; this is the belt to that brace
+      try {
+        const result = await this.api.searchArea(this.actor);
+        this.#announce({ text: safeText(result?.message, S.exploreFailedGeneric), kind: "search" });
+      } catch (error) {
+        this.#announce({ text: S.failed.search(safeText(error.message, S.exploreFailedGeneric)), kind: "error" });
+      }
+    }
+
     async #putAside() {
       const { facts } = this.#compose();
       const project = facts.projects.find(p => p.id === this.hubState.projectId) ?? (facts.projects.length === 1 ? facts.projects[0] : null);
@@ -375,7 +415,10 @@ export function build() {
         const row = rows.find(r => r.action.id === actionId);
         const label = row?.label ?? "";
           await this.api.queue.cancel(this.actor, actionId);
-        this.#announce({ text: row?.action.type === "share" ? S.shareCancelled(row.action.params?.name ?? label) : S.queueCancelled(label), kind: "cancelled" });
+        const cancelled = row?.action.type === "share" ? S.shareCancelled(row.action.params?.name ?? label)
+          : row?.action.type === "explore" ? S.exploreCancelled(this.api.definitions?.region.get(row.action.params?.region)?.name ?? label.replace(/^Explore: /, ""))
+          : S.queueCancelled(label);
+        this.#announce({ text: cancelled, kind: "cancelled" });
       } catch (error) {
         this.#announce({ text: S.failed.cancel(error.message), kind: "error" });
       }

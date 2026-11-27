@@ -122,8 +122,8 @@ test("GATE 17: every code step runs, in order, and the click-through steps show 
     // Step 7: the status strip and the tabs
     const model7 = hubModel(await read(), emptyState());
     assert.deepEqual([model7.status.days.value, model7.status.location.value, model7.status.location.stations, model7.status.waiting.value], ["12 free, 0 reserved", "Gate Town", "Workshops here: Gate Bench, Gate Forge", "Nothing queued"]);
-    assert.deepEqual(model7.tabs.map(t => t.text), ["Formulae", "Research", "Commissions (coming later)", "Explore (coming later)", "Workshop (coming later)", "Compendium"]);
-    assert.equal(hubModel(await read(), { ...emptyState(), tab: "explore" }).body.text, "Coming in a later stage");
+    assert.deepEqual(model7.tabs.map(t => t.text), ["Formulae", "Research", "Commissions (coming later)", "Explore", "Workshop (coming later)", "Compendium"]);
+    assert.equal(hubModel(await read(), { ...emptyState(), tab: "explore" }).body.kind, "explore");   // Explore works from the Explore slice 1 (docs/30)
     // Step 8: the list and the chips
     const list8 = (await tabOf({})).list;
     assert.deepEqual(list8.cards.map(c => [c.name, c.pill]), [["Gate Blade", "Known"], ["Gate Vest", "Known"], ["Gate Draught", "Researching"]]);

@@ -171,7 +171,7 @@ In the Hub, click **Switch character**.
 - **Downtime days:** `12 free, 0 reserved`.
 - **Party location:** `Gate Town`, with `Workshops here: Gate Bench, Gate Forge`.
 - **Waiting on the GM:** `Nothing queued`, and a **View queue** button.
-- A row of six tabs: **Formulae**, then **Research** and **Compendium** (both working from 0.19.0; `docs/18` covers them), and **Commissions (coming later)**, **Explore (coming later)**, **Workshop (coming later)**. Click **Explore**: the body says **Coming in a later stage**. Click **Formulae** to go back.
+- A row of six tabs: **Formulae**, then **Research** and **Compendium** (both working from 0.19.0; `docs/18` covers them), and **Explore** (working from the Explore slice 1; `docs/30` covers it), and **Commissions (coming later)** and **Workshop (coming later)**. Click **Commissions**: the body says **Coming in a later stage**. Click **Formulae** to go back.
 
 ## Step 8 [Player]: the list and the filter chips
 
