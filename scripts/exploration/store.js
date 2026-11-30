@@ -359,13 +359,17 @@ export async function clearMap(scene) {
   if (occupied.length) await doc.updateEmbeddedDocuments("Token", occupied.map(t => vacateUpdate(t.id)));
 
   let knownNodesCleared = 0;
+  // Each character's list is read, changed and written under THAT character's actor lock (a search by the same character at the same moment writes the same list). One lock at a time, never nested:
+  // the actor lock is outermost here, and nothing inside it takes another (this does not touch explorationState; the scene's own record is changed afterwards, outside any actor lock).
   for (const actor of game.actors) {
-    const known = listOf(actor.getFlag(MODULE_ID, "knownNodes"));
-    const kept = known.filter(entry => entry.sceneId !== doc.id);
-    if (kept.length !== known.length) {
-      knownNodesCleared += known.length - kept.length;
-      await actor.update({ [`flags.${MODULE_ID}.knownNodes`]: kept });
-    }
+    await withLocks([actorKey(actor)], async () => {
+      const known = listOf(actor.getFlag(MODULE_ID, "knownNodes"));
+      const kept = known.filter(entry => entry.sceneId !== doc.id);
+      if (kept.length !== known.length) {
+        knownNodesCleared += known.length - kept.length;
+        await actor.update({ [`flags.${MODULE_ID}.knownNodes`]: kept });
+      }
+    });
   }
   await changeSceneState(doc.id, () => null);
   return { removed: mine.length, found, hidden, skipped: tokens.length - mine.length, knownNodesCleared, depletedCleared, orphanedGathers };

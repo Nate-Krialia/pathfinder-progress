@@ -103,3 +103,43 @@ test("RESEARCH SUBMIT LOCK: two submits and a GM resolve of the same character a
   assert.deepEqual(researches(w).map(a => a.id).sort(), [b.id, c.id].sort(), "both new checks are queued and the resolved one is gone");
   assert.equal(await free(w), 12 - 1 - 1 - 2, "the days add up: the resolved check spent its 1, the other two hold 3");
 });
+
+// Finding 2 -------------------------------------------------------------------------------------------------------------------------------------------
+const roll = total => ({ total, dice: [{ faces: 20, results: [{ result: 15, active: true }] }], options: {} });
+const known = w => w.ann.getFlag(M, "knownNodes") ?? [];
+
+test("CLEAR MAP LOCK: clearMap and a search by the same character at the same time lose neither the clear nor the new entry", async () => {
+  const w = await world({ downtime: 12 });
+  await w.other.createEmbeddedDocuments("Token", [{ name: "Ann", actorId: w.ann.id, x: 0, y: 0 }]);          // Ann stands on both scenes
+  const { token: old } = await addNode(w.table, { revealed: true }, { name: "Old Patch" });
+  await addNode(w.other, { revealed: false, perceptionDC: 5 }, { name: "Herb Patch B" });
+  await w.ann.setFlag(M, "knownNodes", [{ sceneId: w.table.id, tokenId: old.id, name: "Old Patch", nodeType: "herb", tier: 1, at: 1 }]);
+  w.ann.perceptionRolls.push(roll(60));
+  const restore = slowWrites(w.ann, 25);
+  const [cleared, found] = await Promise.all([
+    as(w.gm, () => api().clearMap(w.table)),
+    as(w.gm, () => handler("search").call(fromSocket(w.annUser.id), { actorId: w.ann.id, sceneId: w.other.id }))
+  ]);
+  restore();
+  assert.equal(cleared.knownNodesCleared, 1);
+  assert.deepEqual(found.spotted, ["Herb Patch B"]);
+  assert.deepEqual(known(w).map(n => n.name), ["Herb Patch B"], "the cleared scene's entry is gone and the new entry is kept, whichever finished first");
+});
+
+test("CLEAR MAP LOCK: the knownNodes write waits for the actor's lock", async () => {
+  const w = await world({ downtime: 12 });
+  const { token: old } = await addNode(w.table, { revealed: true }, { name: "Old Patch" });
+  await w.ann.setFlag(M, "knownNodes", [{ sceneId: w.table.id, tokenId: old.id, name: "Old Patch", nodeType: "herb", tier: 1, at: 1 }]);
+  const { actorKey, withLock } = await import("../scripts/queue/lock.js");
+  let release;
+  const held = withLock(actorKey(w.ann), () => new Promise(r => { release = r; }));
+  await tick(0);
+  let done = false;
+  const running = as(w.gm, () => api().clearMap(w.table)).then(r => { done = true; return r; });
+  await tick(40);
+  assert.equal(done, false, "clear map waits while something else holds the actor's lock");
+  assert.equal(known(w).length, 1);
+  release(); await held;
+  assert.equal((await running).knownNodesCleared, 1);
+  assert.deepEqual(known(w), []);
+});
