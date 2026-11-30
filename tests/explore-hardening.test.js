@@ -60,8 +60,9 @@ test("EXPLORE SUBMIT: a Player who puts the GM's id (or Ann's) in the payload is
   assert.equal(snapshot(w), before, "nothing changed");
   // Ann, with the GM's id in the payload, is Ann: closed downtime still stops her
   await as(w.gm, () => api().downtime.end({ force: true }));
+  await as(w.gm, () => api().setDays(w.ann, 12));                      // days to spare, so only the closed downtime can refuse
   const closed = await as(w.gm, () => handler("queueSubmit").call(fromSocket(w.annUser.id), { ...body, userId: w.gm.id }));
-  assert.equal(closed?.__relay, "refused", "the GM's override did not apply to Ann");
+  assert.match(closed?.message ?? "", /^Downtime isn't open right now$/, "refused for the closed downtime: the GM's override did not apply to Ann");
   assert.equal(explores(w).length, 0);
   // and Ann's own submit through the relay, whatever id the payload carries, is Ann's
   await as(w.gm, () => api().downtime.start({ days: 12 }));

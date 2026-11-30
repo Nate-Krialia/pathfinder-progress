@@ -7,6 +7,7 @@ import { CRAFT_DAYS, DOWNTIME } from "../scripts/config.js";
 import * as downtime from "../scripts/downtime/store.js";
 import * as queue from "../scripts/queue/store.js";
 import * as work from "../scripts/queue/work.js";
+import { noRelay, relayAsPlayer } from "./gm-relay.js";
 import * as research from "../scripts/research/store.js";
 import * as audit from "../scripts/audit/store.js";
 import { asPage, seedRecords } from "./helpers.js";
@@ -139,6 +140,7 @@ const collection = items => { items.get = id => items.find(i => i.id === id); it
 
 /** GM + two players: Test (connected, owns Pia) and Away (not connected, owns Orin). */
 async function world() {
+  noRelay(work);
   const pia = fakeActor("pia", "Pia", { owners: ["u-test"] });
   const orin = fakeActor("orin", "Orin", { owners: ["u-away"] });
   const bystander = fakeActor("bys", "Bystander");
@@ -250,6 +252,7 @@ test("GATE (players): closed downtime refuses; a non-participant is refused; a p
   const { pia, orin } = await researchWorld();
   await pia.update({ [`flags.${M}.downtimeDays`]: 5 });
   await orin.update({ [`flags.${M}.downtimeDays`]: 5 });
+  relayAsPlayer(queue, work);                                                  // a player's research submit is relayed to the GM client (Research hardening)
   globalThis.game.user.isGM = false;
   await assert.rejects(submitResearch(pia), /^Error: Downtime isn't open right now$/);
   globalThis.game.user.isGM = true;
@@ -281,6 +284,7 @@ test("GATE: an explore action and a commission CRAFT are gated too; commission r
 
 test("a player cannot dodge the gate by claiming zero days", async () => {
   const { pia } = await researchWorld();
+  relayAsPlayer(queue, work);
   globalThis.game.user.isGM = false;
   await assert.rejects(submitResearch(pia, 0), /days must be a whole number of at least 1/);
 });

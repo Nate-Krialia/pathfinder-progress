@@ -10,6 +10,8 @@ import * as adapter from "../scripts/adapter/pf2e.js";
 import * as commissions from "../scripts/commissions/store.js";
 import * as research from "../scripts/research/store.js";
 import * as queue from "../scripts/queue/store.js";
+import * as work from "../scripts/queue/work.js";
+import { noRelay, relayAsPlayer } from "./gm-relay.js";
 import * as audit from "../scripts/audit/store.js";
 import { previewCraft } from "../scripts/crafting/craft.js";
 import { asPage, openDowntime, seedRecords, UUID, UUID_2 } from "./helpers.js";
@@ -120,6 +122,7 @@ function snapshot(actors) {
  * The crafter reaches the Oakhaven Forge (tier 2, fee 5 gp).
  */
 async function world({ patronCopper = 2000, crafterCopper = 300 } = {}) {
+  noRelay(work);
   const patron = fakeActor("pat", "Aelwyn", { copper: patronCopper });
   const crafter = fakeActor("cra", "Borin", { copper: crafterCopper });
   install([patron, crafter]);
@@ -184,6 +187,7 @@ test("refusals as a player: no formula, wrong status, the wrong character, and G
   const { patron, crafter } = await world();
   const stranger = fakeActor("zed", "Zed");
   globalThis.game.actors.push(stranger);
+  relayAsPlayer(queue, work);                                                  // a player's research submit is relayed to the GM client (Research hardening)
   globalThis.game.user.isGM = false;
   await assert.rejects(queue.submit(stranger, "commission", { step: "request", crafter: "Borin", recipe: DAGGER, selection: SEL, payout: 5 }, 0), /you do not own the formula/);
   await assert.rejects(queue.submit(patron, "commission", { step: "request", crafter: "Nobody", recipe: DAGGER, selection: SEL, payout: 5 }, 0), /cannot find the crafter "Nobody"/);

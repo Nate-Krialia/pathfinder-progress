@@ -87,7 +87,7 @@ export async function submit(actor, type, params, days) {
   if (!game.user.isGM && !actor.isOwner) throw new Error(`submit: you do not own ${actor.name}`);
   const handler = HANDLERS[type];
   if (!handler) throw new Error(`submit: "${type}" actions cannot be queued yet (wired: ${wiredTypes().join(", ")})`);
-  // Craft, gather, share, build and explore run on the GM client under the actor's lock (players cannot read recipes or write node tokens, and an unlocked submit could lose a write to the GM's resolve); the call is relayed there.
+  // Craft, gather, share, build, explore and research run on the GM client under the actor's lock (players cannot read recipes or write node tokens, and an unlocked submit could lose a write to the GM's resolve); the call is relayed there.
   if (work.isRelayedType(type)) return work.submitWork(actor, type, params, days);
   // The downtime gate. Players never bypass it; a GM submitting on someone's behalf does, and the ledger says so.
   if (spendsTime(type, params, days)) {
@@ -98,9 +98,9 @@ export async function submit(actor, type, params, days) {
     }
   }
   const submitter = type === "commission" ? commissions.submitContext(actor, params) : {};
-  const checked = handler.validateSubmit({ projects: [...rawList(actor, K.projectsFlag), ...studyProjects(actor)], params, days, ...submitter });
+  const checked = handler.validateSubmit({ params, days, ...submitter });
   if (!checked.ok) throw new Error(`submit: ${checked.errors.join("; ")}`);
-  // Commission steps cost no days; everything else reserves at least one.
+  // What is left below is the commission step (it costs no days) and any type wired later: research, explore and the work types are relayed above.
   const reserved = handler.freeOfDays && days === 0
     ? { ok: true, counter: daysFrom(actor.getFlag(MODULE_ID, K.daysFlag)) }
     : planSubmit(actor.getFlag(MODULE_ID, K.daysFlag), days);
