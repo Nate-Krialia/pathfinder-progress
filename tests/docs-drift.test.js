@@ -29,7 +29,7 @@ test("docs/08 names the three repair tools and the backup keys", () => {
   for (const name of ["api.tags.repairFrozen", "api.editor.repair", "api.compendium.repairShared", "api.explore.repair"]) assert.ok(text.includes(name), `${name} is documented`);
   for (const key of ["ledger", "caps", "frozen", "editor", "shared", "explorationState"]) assert.match(text, new RegExp("`" + key + "`"), `the backup key ${key} is documented`);
   assert.ok(keysOf("editor").includes("repair") && keysOf("compendium").includes("repairShared") && keysOf("explore").includes("repair"), "and the APIs exist");
-  assert.match(text, /Lock order[\s\S]*`explorationState`[\s\S]*expedition submit/, "docs/08 states the lock order with the expedition submit and explorationState");
+  assert.match(text, /Lock order[\s\S]*`explorationState`[\s\S]*expedition and research submits[\s\S]*`clearMap`/, "docs/08 states the lock order with the expedition and research submits, explorationState and clearMap");
 });
 
 test("wording that disagreed with the code is gone", () => {
