@@ -23,6 +23,7 @@ import { formatSummary } from "../crafting/summary.js";
 import { gpText } from "../commissions/commission.js";
 import * as downtime from "../downtime/store.js";
 import * as exploration from "../exploration/store.js";
+import { GATHER_OFF_TEXT } from "../exploration/search.js";
 import { normalizeNode } from "../gathering/node.js";
 import { checkGatherable, pickSkill, resolveGather } from "../gathering/resolve.js";
 import { release, reserve, reservedOf, reserveProblem, spendReserved } from "../gathering/reserve.js";
@@ -137,7 +138,7 @@ export async function runSubmit(payload, context) {
   if (!boundApi && payload.type !== "research") throw new Error("submit: the queue is not bound to the module api yet");     // a research check needs no definitions
   switch (payload.type) {
     case "craft": return submitCraft(boundApi, actor, user, payload.params, payload.days);
-    case "gather": return submitGather(boundApi, actor, payload.params, payload.days);
+    case "gather": return submitGather(boundApi, actor, payload.params, payload.days, user);
     case "share": return submitShare(actor, payload.params, payload.days);
     case "build": return submitBuild(boundApi, actor, user, payload.params, payload.days);
     case "research": return submitResearch(actor, user, payload.params, payload.days);
@@ -200,11 +201,21 @@ export function submitCraft(api, actor, user, params, days) {
   });
 }
 
-/** Queue a gather: claim one charge on the node. No days, no downtime needed. */
-export function submitGather(api, actor, params, days) {
+/**
+ * Queue a gather: claim one charge on the node. No days, no downtime needed. `user` is who asked (the relayed submit passes the real sender): with the GM's saved expedition state damaged a PLAYER gets
+ * the one neutral line and nothing is touched (a gather that depletes its node writes to that state when it resolves), a GM gets the real reason.
+ * Lock order: node, then actor. The backup of a damaged state is taken BEFORE either lock.
+ */
+export async function submitGather(api, actor, params, days, user = null) {
   const { sceneId, tokenId } = params ?? {};
-  if (days !== undefined && days !== null && days !== 0) return Promise.reject(refusal(`gather: gathering costs charges, not days (got ${days}); leave days out`));
-  if (!sceneId || !tokenId) return Promise.reject(refusal("gather: say which node (sceneId and tokenId, or node: the token)"));
+  if (days !== undefined && days !== null && days !== 0) throw refusal(`gather: gathering costs charges, not days (got ${days}); leave days out`);
+  if (!sceneId || !tokenId) throw refusal("gather: say which node (sceneId and tokenId, or node: the token)");
+  try {
+    await exploration.assertStateWritable();
+  } catch (error) {
+    if (error instanceof exploration.ExplorationStateDamaged && user && !user.isGM) throw refusal(GATHER_OFF_TEXT);
+    throw error;
+  }
   return withLocks([nodeKey(params), actorKey(actor)], async () => {
     const { scene, token } = nodeOf(params);
     const record = token ? readRecord(token) : undefined;
@@ -225,12 +236,19 @@ export function submitGather(api, actor, params, days) {
     try {
       await appendAction(actor, action);
     } catch (error) {
-      await saveNodeRecord(token, record).catch(restoreError => console.error(`${MODULE_ID} | could not release the charge claimed for a gather that failed to queue`, restoreError));
+      // Put back only OUR claim: the record is read again now (something else may have changed another key meanwhile), and one claimed charge is given back from that.
+      await giveBackClaim(token).catch(restoreError => console.error(`${MODULE_ID} | could not release the charge claimed for a gather that failed to queue`, restoreError));
       throw error;
     }
     await note(`queued gather: ${actor.name} at ${token.name} (${scene.name}); 1 charge reserved (${reservedOf(readRecord(token))} of ${record.charges} claimed)`);
     return action;
   });
+}
+
+/** Give one claimed charge back to a node, from its record as it is NOW (no other key is written back from an earlier read). */
+async function giveBackClaim(token) {
+  const fresh = readRecord(token);
+  if (fresh && reservedOf(fresh) >= 1) await saveNodeRecord(token, release(fresh));
 }
 
 // Taking back (cancel, reject, force end, invalid) ----------------------------------------------------------------
