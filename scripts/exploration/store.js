@@ -136,6 +136,11 @@ export async function assertStateWritable() {
   throw new ExplorationStateDamaged(problems);
 }
 
+/** Can the expedition state be written right now? (False while it is damaged; the GM is told once and the raw copy kept, as for any write.) */
+export async function explorationStateUsable() {
+  try { await assertStateWritable(); return true; } catch (error) { if (error instanceof ExplorationStateDamaged) return false; throw error; }
+}
+
 /**
  * GM: put a damaged expedition state right by keeping only its sound scene records. The raw value is kept in the backup first (once; outside the lock). A healthy or unset state is left alone.
  * An unknown outer shape cannot be salvaged scene by scene: that is refused unless { reset: true } (it then starts empty; the raw copy stays in the backup).

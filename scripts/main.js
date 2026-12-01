@@ -11,6 +11,7 @@ import * as queueStore from "./queue/store.js";
 import { openReview, refreshReview } from "./queue/review-app.js";
 import * as exploration from "./exploration/store.js";
 import { spottedFor } from "./exploration/spotted.js";
+import { runExploreView } from "./exploration/view.js";
 import * as commissions from "./commissions/store.js";
 import * as downtime from "./downtime/store.js";
 import { installSocketHooks, socketStatus } from "./socket.js";
@@ -346,6 +347,8 @@ Hooks.once("ready", async () => {
     /** The Hub's Explore tab (owner or GM): what a character has spotted that still exists, names only (never a tier, a DC or a charge count). */
     explore: {
       spotted: actor => spottedFor(actor, { definitions: api.definitions }),
+      /** The player's view of the nodes a character spotted, asked of the GM client (owner or GM): [{ id, sceneId, skills, available }]. Never a tier, a DC, odds, a charge count or a reason. */
+      view: actor => asGM("exploreView", { actorId: actor.id }, payload => runExploreView(payload)),
       /** GM: put a damaged expedition state (the explorationState setting) right: only its damaged scene records are dropped, after the raw value was kept once in the tagBackup setting. { reset: true } starts it empty when its shape is unknown. */
       repair: options => exploration.repairState(options)
     },

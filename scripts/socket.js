@@ -17,6 +17,7 @@ import { runFollowLead } from "./research/leads.js";
 import { guard } from "./queue/relay.js";
 import { senderOf } from "./queue/common.js";
 import { runDefinitionsFor } from "./data/playerDefs.js";
+import { runExploreView } from "./exploration/view.js";
 
 let socket = null;
 
@@ -51,6 +52,8 @@ export function ensureSocket() {
   // Craft, gather and share are queued and cancelled on the GM client (see queue/work.js). `this` carries socketlib's sender, if it gives one.
   registered.register("queueSubmit", guard("queueSubmit", function queueSubmit(payload) { return queueStore.runSubmit(payload, this); }));
   registered.register("queueCancel", guard("queueCancel", function queueCancel(payload) { return queueStore.runCancel(payload, this); }));
+  // The Hub's Explore tab asks for the player's view of the nodes a character spotted (exploration/view.js): the sender is the socket's own, read-only.
+  registered.register("exploreView", guard("exploreView", function exploreView(payload) { return runExploreView(payload, this); }));
   // Upgrade / design projects: starting one takes materials into escrow, putting one aside gives them back (workshop/store.js).
   registered.register("workshopStart", guard("workshopStart", function workshopStart(payload) { return runWorkshopStart(payload, this); }));
   registered.register("workshopAside", guard("workshopAside", function workshopAside(payload) { return runWorkshopAside(payload, this); }));

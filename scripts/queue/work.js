@@ -65,6 +65,8 @@ let boundApi = null;
 let socket = null;
 /** Give the work actions the module api (definitions). */
 export function bind(api) { boundApi = api; }
+/** The definitions the queue was bound to (the node view reads node types through it). */
+export const boundDefinitions = () => boundApi?.definitions ?? null;
 /** Set by socket.js once the module has registered with socketlib. */
 export function setSocket(s) { socket = s; }
 
