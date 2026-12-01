@@ -23,6 +23,7 @@ import { formatSummary } from "../crafting/summary.js";
 import { gpText } from "../commissions/commission.js";
 import * as downtime from "../downtime/store.js";
 import * as exploration from "../exploration/store.js";
+import { GATHER_OFF_TEXT } from "../exploration/search.js";
 import { normalizeNode } from "../gathering/node.js";
 import { checkGatherable, pickSkill, resolveGather } from "../gathering/resolve.js";
 import { release, reserve, reservedOf, reserveProblem, spendReserved } from "../gathering/reserve.js";
@@ -35,14 +36,16 @@ import { actorKey, nodeKey, withLocks } from "./lock.js";
 import { noteCrafted, noteGather } from "../compendium/store.js";
 import { submitShare } from "../compendium/share.js";
 import { submitBuild } from "../workshop/build.js";
+import { submitExplore } from "../exploration/submit.js";
+import { submitResearch } from "../research/submit.js";
 import { stationReductions } from "../workshop/rules.js";
 import * as gmLog from "../gm-log.js";
 import * as tagState from "../tags/state.js";
 import { GENERIC_FAILURE, refusal, unwrap } from "./relay.js";
-import { appendAction, assertOwner, callerOf, flagKey, gmIds, giveBack, note, ownerIds, pendingOf, recordReturned, takeEscrow, undoAll, undoThenThrow, whisper } from "./common.js";
+import { appendAction, assertOwner, callerOf, senderOf, flagKey, gmIds, giveBack, note, ownerIds, pendingOf, recordReturned, takeEscrow, undoAll, undoThenThrow, whisper } from "./common.js";
 
 // Re-exported: the queue store and the tests reach these through work.js.
-export { assertOwner, callerOf, note, recordReturned, undoAll };
+export { assertOwner, callerOf, senderOf, note, recordReturned, undoAll };
 import { planReject, planResolve, planSubmit } from "./reservation.js";
 
 export const WORK_TYPES = ["craft", "gather", "share", "build"];
@@ -51,6 +54,8 @@ export const NON_BLOCKING_TYPES = ["gather", "share"];
 /** Queued actions that hold an escrow record (materials and gold taken when queued): a craft and a build. */
 export const ESCROW_TYPES = ["craft", "build"];
 export const isWorkType = type => WORK_TYPES.includes(type);
+/** Submitted on the GM client through the relay: the work types, the expedition and the research check (neither is escrow work, so it is not a "work type": a cancel of it writes no work note). */
+export const isRelayedType = type => isWorkType(type) || type === "explore" || type === "research";
 
 const readRecord = doc => doc.getFlag(MODULE_ID, "node");
 const d100 = () => Math.floor(CONFIG.Dice.randomUniform() * 100) + 1;
@@ -61,6 +66,8 @@ let boundApi = null;
 let socket = null;
 /** Give the work actions the module api (definitions). */
 export function bind(api) { boundApi = api; }
+/** The definitions the queue was bound to (the node view reads node types through it). */
+export const boundDefinitions = () => boundApi?.definitions ?? null;
 /** Set by socket.js once the module has registered with socketlib. */
 export function setSocket(s) { socket = s; }
 
@@ -111,27 +118,31 @@ function plainParams(type, params = {}) {
   if (type === "share") return { kind: params.kind, key: params.key };
   if (type === "build") return { blueprint: params.blueprint ?? params.blueprintId, selection: { ...(params.selection ?? {}) } };
   if (type === "craft") return { recipe: params.recipe ?? params.recipeId, selection: { ...(params.selection ?? {}) }, ...(params.stationId ? { stationId: params.stationId } : {}) };
+  if (type === "research") return { projectId: params.projectId, ...(params.skill !== undefined ? { skill: params.skill } : {}) };
+  if (type === "explore") return { region: params.region ?? params.regionId, ...(params.skill !== undefined ? { skill: params.skill } : {}), ...(params.forceCombat !== undefined ? { forceCombat: params.forceCombat } : {}) };
   const token = params.node?.documentName === "Token" ? params.node : null;
   return { sceneId: params.sceneId ?? token?.parent?.id, tokenId: params.tokenId ?? token?.id, ...(params.skill ? { skill: params.skill } : {}) };
 }
 
-/** The player's (or GM's) call: queue a craft or a gather. Resolves with the saved action. */
+/** The player's (or GM's) call: queue a craft, a gather, a share, a build or an expedition. Resolves with the saved action. */
 export function submitWork(actor, type, params, days) {
   return asGM("queueSubmit", { actorId: actor.id, type, params: plainParams(type, params), days }, payload => runSubmit(payload));
 }
 
 /** On the GM client: check who is asking and queue the action. `context` is socketlib's `this`, if any. */
 export async function runSubmit(payload, context) {
-  const user = callerOf(payload, context);
+  const user = senderOf(payload, context);
   const actor = game.actors.get(payload.actorId);
   if (!actor) throw refusal(`submit: no character with id "${payload.actorId}"`);
   assertOwner(actor, user, "submit");
-  if (!boundApi) throw new Error("submit: the queue is not bound to the module api yet");
+  if (!boundApi && payload.type !== "research") throw new Error("submit: the queue is not bound to the module api yet");     // a research check needs no definitions
   switch (payload.type) {
     case "craft": return submitCraft(boundApi, actor, user, payload.params, payload.days);
-    case "gather": return submitGather(boundApi, actor, payload.params, payload.days);
+    case "gather": return submitGather(boundApi, actor, payload.params, payload.days, user);
     case "share": return submitShare(actor, payload.params, payload.days);
     case "build": return submitBuild(boundApi, actor, user, payload.params, payload.days);
+    case "research": return submitResearch(actor, user, payload.params, payload.days);
+    case "explore": return submitExplore(boundApi, actor, user, payload.params, payload.days);
     default: throw refusal(`${payload.type} actions cannot be queued this way`);
   }
 }
@@ -190,11 +201,21 @@ export function submitCraft(api, actor, user, params, days) {
   });
 }
 
-/** Queue a gather: claim one charge on the node. No days, no downtime needed. */
-export function submitGather(api, actor, params, days) {
+/**
+ * Queue a gather: claim one charge on the node. No days, no downtime needed. `user` is who asked (the relayed submit passes the real sender): with the GM's saved expedition state damaged a PLAYER gets
+ * the one neutral line and nothing is touched (a gather that depletes its node writes to that state when it resolves), a GM gets the real reason.
+ * Lock order: node, then actor. The backup of a damaged state is taken BEFORE either lock.
+ */
+export async function submitGather(api, actor, params, days, user = null) {
   const { sceneId, tokenId } = params ?? {};
-  if (days !== undefined && days !== null && days !== 0) return Promise.reject(refusal(`gather: gathering costs charges, not days (got ${days}); leave days out`));
-  if (!sceneId || !tokenId) return Promise.reject(refusal("gather: say which node (sceneId and tokenId, or node: the token)"));
+  if (days !== undefined && days !== null && days !== 0) throw refusal(`gather: gathering costs charges, not days (got ${days}); leave days out`);
+  if (!sceneId || !tokenId) throw refusal("gather: say which node (sceneId and tokenId, or node: the token)");
+  try {
+    await exploration.assertStateWritable();
+  } catch (error) {
+    if (error instanceof exploration.ExplorationStateDamaged && user && !user.isGM) throw refusal(GATHER_OFF_TEXT);
+    throw error;
+  }
   return withLocks([nodeKey(params), actorKey(actor)], async () => {
     const { scene, token } = nodeOf(params);
     const record = token ? readRecord(token) : undefined;
@@ -215,12 +236,19 @@ export function submitGather(api, actor, params, days) {
     try {
       await appendAction(actor, action);
     } catch (error) {
-      await saveNodeRecord(token, record).catch(restoreError => console.error(`${MODULE_ID} | could not release the charge claimed for a gather that failed to queue`, restoreError));
+      // Put back only OUR claim: the record is read again now (something else may have changed another key meanwhile), and one claimed charge is given back from that.
+      await giveBackClaim(token).catch(restoreError => console.error(`${MODULE_ID} | could not release the charge claimed for a gather that failed to queue`, restoreError));
       throw error;
     }
     await note(`queued gather: ${actor.name} at ${token.name} (${scene.name}); 1 charge reserved (${reservedOf(readRecord(token))} of ${record.charges} claimed)`);
     return action;
   });
+}
+
+/** Give one claimed charge back to a node, from its record as it is NOW (no other key is written back from an earlier read). */
+async function giveBackClaim(token) {
+  const fresh = readRecord(token);
+  if (fresh && reservedOf(fresh) >= 1) await saveNodeRecord(token, release(fresh));
 }
 
 // Taking back (cancel, reject, force end, invalid) ----------------------------------------------------------------

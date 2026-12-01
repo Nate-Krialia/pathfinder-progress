@@ -3,7 +3,8 @@
  * This is what stops two players' gathers taking the same last charge, and a craft being cancelled while it resolves.
  * The GM client is the only place these writes happen, so an in-memory lock is enough.
  *
- * Not re-entrant: never take a key you already hold. Lock order is always node first, then actor.
+ * Not re-entrant: never take a key you already hold. Lock order is always node first, then actor, then commission, then the station locks, then the leaf locks (explorationState, commissionList, tagCrafted, auditLedger, tagBackup, discoveryTracks ...).
+ * The expedition submit, the research submit, a search's knownNodes write and clearMap's knownNodes writes (one character at a time) take the actor lock; explorationState is a leaf lock taken INSIDE it, never the other way round (docs/08).
  */
 const tails = new Map();
 

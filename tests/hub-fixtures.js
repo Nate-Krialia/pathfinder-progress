@@ -44,6 +44,7 @@ export function makeFacts(over = {}) {
     preview: null,
     definitions: "ready",
     projects: [], leads: [], queuedResearch: [], shares: [], compendium: null,
+    explore: { regions: [], queued: [], queuedGathers: [], spotted: [], nodes: { state: "none", byId: {} }, scene: { open: false, hasToken: null } },
     ...over
   };
 }
@@ -90,3 +91,9 @@ export const makeBook = (over = {}) => ({
 });
 export const compendiumFacts = over => makeFacts({ compendium: makeBook(), shares: [], ...over });
 export const compendiumState = over => makeState({ tab: "compendium", recipeId: null, ...over });
+
+// Explore tab (slice 1)
+export const FIELD = { id: "gate-field", name: "Gate Field", danger: "moderate", daysRequired: 2, skills: [{ skill: "survival", label: "Survival", modifier: 7 }, { skill: "nature", label: "Nature", modifier: 5 }] };
+export const MARSH = { id: "gate-marsh", name: "Gate Marsh of the Long and Winding Name", danger: "high", daysRequired: 1, skills: [{ skill: "survival", label: "Survival", modifier: 7 }] };
+export const exploreFacts = over => makeFacts({ explore: { regions: [FIELD, MARSH], queued: [], queuedGathers: [], spotted: [], nodes: { state: "none", byId: {} }, scene: { open: true, hasToken: true }, ...(over?.explore ?? {}) }, ...Object.fromEntries(Object.entries(over ?? {}).filter(([k]) => k !== "explore")) });
+export const exploreState = over => makeState({ tab: "explore", recipeId: null, ...over });

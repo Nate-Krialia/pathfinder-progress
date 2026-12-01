@@ -7,7 +7,8 @@
  * Preparing a scene NEVER launches or activates it.
  */
 import * as gmLog from "../gm-log.js";
-import { EXPLORATION, MODULE_ID, NODE_ACTOR, NODE_FLAG, QUEUE_KEYS } from "../config.js";
+import { EXPLORATION, MODULE_ID, NODE_ACTOR, NODE_FLAG, QUEUE_KEYS, TAGS } from "../config.js";
+import { backUpOnce, reportDamaged } from "../backup.js";
 import * as adapter from "../adapter/pf2e.js";
 import { loadDefinitions } from "../data/validate.js";
 import { DEFINITION_KINDS } from "../data/schemas.js";
@@ -16,9 +17,12 @@ import { pickSkill } from "../gathering/resolve.js";
 import { exploreOdds, planExpedition, rollEncounter, simulateExpeditions } from "./plan.js";
 import { anchorTokenData, nodeTokenData, occupyUpdate, randomPositions, revealUpdate, vacateUpdate } from "./tokens.js";
 import { formatGmSummary } from "./summary.js";
-import { unwrap } from "../queue/relay.js";
+import { refusal, unwrap } from "../queue/relay.js";
+import { undoAll } from "../queue/common.js";
+import { esc } from "../queue/review.js";
+import { actorKey, withLock, withLocks } from "../queue/lock.js";
 import { noteNodesFound } from "../compendium/store.js";
-import { SEARCHED_ALREADY_TEXT, SEARCH_TEXT, searchMessage, spottedIds } from "./search.js";
+import { SEARCHED_ALREADY_TEXT, SEARCH_OFF_TEXT, SEARCH_TEXT, searchMessage, spottedIds } from "./search.js";
 
 /** A request that can never succeed as stated (the region no longer exists, the skill is not allowed). The queue refunds these. */
 export class ExploreRefused extends Error {}
@@ -59,16 +63,102 @@ export async function untagScene(scene, tag) {
 // expedition is kept in a scene flag or shown in chat. (Foundry cannot enforce read access to settings or
 // flags: this keeps the information out of every screen, which is an honor system, like recipe visibility.)
 const emptySceneState = () => ({ encounter: null, prepared: [], searches: {}, revealed: [], depleted: [] });
+const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const rawState = () => game.settings.get(MODULE_ID, EXPLORATION.stateSetting);
+
+/** What is wrong with the stored expedition state (plain sentences; empty = fine). Nothing saved is fine. */
+export function stateProblems(raw) {
+  if (raw === undefined || raw === null) return [];
+  if (!isRecord(raw)) return ["the saved expedition state is not a list of scenes (an unknown shape)"];
+  const broken = Object.entries(raw).filter(([, entry]) => !isRecord(entry)).map(([id]) => id);
+  return broken.length ? [`${broken.length} scene record(s) are not records`] : [];
+}
+
+/** A damaged state is refused for every WRITE (it is never read as empty and then overwritten). Players never see this text: runSearch turns it into a plain refusal for them. */
+export class ExplorationStateDamaged extends Error {
+  constructor(problems) {
+    super(`The saved expedition state is damaged (${problems.join("; ")}), so nothing about expeditions or searches can be saved until it is repaired. A copy is kept once in the "${TAGS.backupSetting}" setting under "explorationState". api.explore.repair() puts it right (it drops only the damaged records; { reset: true } starts it empty when its shape is unknown).`);
+    this.name = "ExplorationStateDamaged";
+  }
+}
+
+let damageSaid = false;
+/** Keep the raw copy once (outside the lock) and tell the GM once per damaged load, in plain words. A player's client does neither (it cannot write a world setting). */
+async function noticeDamaged(raw, problems) {
+  if (!game.user.isGM) return;
+  if (damageSaid) { await backUpOnce("explorationState", raw, "expedition state"); return; }
+  damageSaid = true;
+  await reportDamaged({
+    kind: "explorationState", what: "expedition state", raw, problems,
+    consoleText: "the saved expedition state is damaged: no search or expedition can be saved until it is repaired",
+    note: "The saved expedition state is damaged, so searches and expeditions are switched off until it is repaired. A copy was kept. api.explore.repair() drops only the damaged records ({ reset: true } starts it empty when its shape is unknown)."
+  });
+}
+
+/** For READING: a damaged state reads as empty here (nothing can be written, see changeSceneState), and the GM is told once. */
 const readAllState = () => {
-  const raw = game.settings.get(MODULE_ID, EXPLORATION.stateSetting);
-  return raw && typeof raw === "object" && !Array.isArray(raw) ? structuredClone(raw) : {};
+  const raw = rawState();
+  const problems = stateProblems(raw);
+  if (problems.length) { noticeDamaged(raw, problems).catch(() => {}); return {}; }
+  damageSaid = false;
+  return isRecord(raw) ? structuredClone(raw) : {};
 };
 export const sceneState = sceneId => ({ ...emptySceneState(), ...(readAllState()[sceneId] ?? {}) });
-async function writeSceneState(sceneId, state) {
-  const all = readAllState();
-  if (state === null) delete all[sceneId];
-  else all[sceneId] = state;
-  await game.settings.set(MODULE_ID, EXPLORATION.stateSetting, all);
+const isEmptyState = s => s.encounter === null && !s.prepared.length && !Object.keys(s.searches).length && !s.revealed.length && !s.depleted.length;
+
+/**
+ * Every change to the scene state is one read-modify-write under ONE lock (the setting holds every scene's state, so two scenes' changes share it too): read INSIDE the lock, change a copy,
+ * await the write. `fn(state, existed)` returns the scene's new state, null to remove it, or undefined to change nothing. A LEAF lock: only this one setting is read and written inside it,
+ * so it sits innermost (after node and actor). A failure path undoes only its OWN part of the state (see the callers), never a whole earlier snapshot.
+ */
+export const EXPLORATION_STATE_LOCK = "explorationState";
+async function changeSceneState(sceneId, fn) {
+  await assertStateWritable();
+  return withLock(EXPLORATION_STATE_LOCK, async () => {
+    const raw = rawState();
+    const problems = stateProblems(raw);
+    if (problems.length) throw new ExplorationStateDamaged(problems);          // damaged while we waited for the lock: the next attempt takes the backup
+    const all = isRecord(raw) ? structuredClone(raw) : {};
+    const next = fn({ ...emptySceneState(), ...(all[sceneId] ?? {}) }, sceneId in all);
+    if (next === undefined) return;
+    if (next === null) delete all[sceneId];
+    else all[sceneId] = next;
+    await game.settings.set(MODULE_ID, EXPLORATION.stateSetting, all);
+  });
+}
+
+/** Refuse (before anything else is touched) when the stored state is damaged; the raw copy is kept once, BEFORE any lock (the backup is its own leaf lock). */
+export async function assertStateWritable() {
+  const raw = rawState();
+  const problems = stateProblems(raw);
+  if (!problems.length) return;
+  await noticeDamaged(raw, problems);
+  throw new ExplorationStateDamaged(problems);
+}
+
+/** Can the expedition state be written right now? (False while it is damaged; the GM is told once and the raw copy kept, as for any write.) */
+export async function explorationStateUsable() {
+  try { await assertStateWritable(); return true; } catch (error) { if (error instanceof ExplorationStateDamaged) return false; throw error; }
+}
+
+/**
+ * GM: put a damaged expedition state right by keeping only its sound scene records. The raw value is kept in the backup first (once; outside the lock). A healthy or unset state is left alone.
+ * An unknown outer shape cannot be salvaged scene by scene: that is refused unless { reset: true } (it then starts empty; the raw copy stays in the backup).
+ */
+export async function repairState({ reset = false } = {}) {
+  requireGM("explore.repair");
+  const first = rawState();
+  if (!stateProblems(first).length) return { repaired: false, dropped: [] };
+  await backUpOnce("explorationState", first, "expedition state");
+  return withLock(EXPLORATION_STATE_LOCK, async () => {
+    const raw = rawState();
+    if (!stateProblems(raw).length) return { repaired: false, dropped: [] };
+    if (!isRecord(raw) && !reset) throw new Error(`The saved expedition state has an unknown shape, so there is nothing to salvage scene by scene. A copy is kept in the "${TAGS.backupSetting}" setting. api.explore.repair({ reset: true }) starts it empty.`);
+    const dropped = isRecord(raw) ? Object.keys(raw).filter(id => !isRecord(raw[id])) : [];
+    await game.settings.set(MODULE_ID, EXPLORATION.stateSetting, isRecord(raw) ? Object.fromEntries(Object.entries(raw).filter(([id]) => !dropped.includes(id))) : {});
+    damageSaid = false;
+    return { repaired: true, dropped };
+  });
 }
 
 /** Did the module put this node token here? (An explored node, or any token made from the shared Resource Node actor.) */
@@ -87,13 +177,16 @@ export async function retireNode(scene, token, { by = null } = {}) {
   requireGM("retireNode");
   const record = readRecord(token) ?? {};
   const entry = { tokenId: token.id, name: token.name, nodeType: record.nodeType ?? null, tier: record.tier ?? null, anchorId: record.anchorId ?? null, by, at: Date.now() };
-  const before = sceneState(scene.id);
-  const hadState = scene.id in readAllState();
-  await writeSceneState(scene.id, { ...before, depleted: [...before.depleted, entry] });
+  let existed = true;
+  await changeSceneState(scene.id, (state, had) => { existed = had; return { ...state, depleted: [...state.depleted, entry] }; });
   try {
     await scene.deleteEmbeddedDocuments("Token", [token.id]);
   } catch (error) {
-    await writeSceneState(scene.id, hadState ? before : null).catch(() => {});
+    // take back only this node's own record; whatever else the state holds stays
+    await changeSceneState(scene.id, state => {
+      const next = { ...state, depleted: state.depleted.filter(d => !(d.tokenId === entry.tokenId && d.at === entry.at)) };
+      return !existed && isEmptyState(next) ? null : next;
+    }).catch(() => {});
     console.error(`${MODULE_ID} | ${token.name} ran out of charges but its token could not be deleted; it stays as a depleted node`, error);
     return false;
   }
@@ -127,6 +220,16 @@ export function scenesFor(api, regionId) {
 /** The shared neutral actor all node tokens are made from. Created (or recreated) on demand. GM only. */
 export async function ensureNodeActor() {
   requireGM("ensureNodeActor");
+  return withLock(NODE_ACTOR_LOCK, ensureNodeActorLocked);
+}
+
+/**
+ * Creating the actor is the slow part (a round trip, then a repair update), and two callers at once (two expeditions, an anchor drop beside a node drop) each used to find no actor, create
+ * one, and leave two "Resource Node" actors. Creation is serialised under this lock and the actor is looked for again once it is held, so two callers get ONE actor. A LEAF lock: nothing
+ * inside it takes another lock of ours (node and actor locks are held, if at all, by the callers, outside it).
+ */
+export const NODE_ACTOR_LOCK = "nodeActor";
+async function ensureNodeActorLocked() {
   const remembered = game.settings.get(MODULE_ID, NODE_ACTOR.setting) || "";
   let actor = remembered ? game.actors.get(remembered) : null;
   if (actor && adapter.isNodeActor(actor, MODULE_ID, NODE_ACTOR.flag)) return actor;
@@ -225,9 +328,8 @@ export async function clearAnchors(scene, { confirm } = {}) {
 export async function resetSearches(scene) {
   requireGM("resetSearches");
   const doc = sceneOf(scene);
-  const state = sceneState(doc.id);
-  const count = Object.keys(state.searches).length;
-  if (count) await writeSceneState(doc.id, { ...state, searches: {} });
+  let count = 0;
+  await changeSceneState(doc.id, state => { count = Object.keys(state.searches).length; return count ? { ...state, searches: {} } : undefined; });
   return count;
 }
 
@@ -243,6 +345,7 @@ export async function resetSearches(scene) {
 export async function clearMap(scene) {
   requireGM("clearMap");
   const doc = sceneOf(scene);
+  await assertStateWritable();         // a damaged expedition state is refused BEFORE a token is deleted (a half-done clear cannot be undone)
   const nodeActorId = game.settings.get(MODULE_ID, NODE_ACTOR.setting) || null;
   const tokens = [...doc.tokens].map(t => ({ t, record: readRecord(t) })).filter(({ record }) => record && record.state !== "anchor");
   const mine = tokens.filter(({ t, record }) => record.source === "explored" || (nodeActorId && t.actorId === nodeActorId));
@@ -261,15 +364,19 @@ export async function clearMap(scene) {
   if (occupied.length) await doc.updateEmbeddedDocuments("Token", occupied.map(t => vacateUpdate(t.id)));
 
   let knownNodesCleared = 0;
+  // Each character's list is read, changed and written under THAT character's actor lock (a search by the same character at the same moment writes the same list). One lock at a time, never nested:
+  // the actor lock is outermost here, and nothing inside it takes another (this does not touch explorationState; the scene's own record is changed afterwards, outside any actor lock).
   for (const actor of game.actors) {
-    const known = listOf(actor.getFlag(MODULE_ID, "knownNodes"));
-    const kept = known.filter(entry => entry.sceneId !== doc.id);
-    if (kept.length !== known.length) {
-      knownNodesCleared += known.length - kept.length;
-      await actor.update({ [`flags.${MODULE_ID}.knownNodes`]: kept });
-    }
+    await withLocks([actorKey(actor)], async () => {
+      const known = listOf(actor.getFlag(MODULE_ID, "knownNodes"));
+      const kept = known.filter(entry => entry.sceneId !== doc.id);
+      if (kept.length !== known.length) {
+        knownNodesCleared += known.length - kept.length;
+        await actor.update({ [`flags.${MODULE_ID}.knownNodes`]: kept });
+      }
+    });
   }
-  await writeSceneState(doc.id, null);
+  await changeSceneState(doc.id, () => null);
   return { removed: mine.length, found, hidden, skipped: tokens.length - mine.length, knownNodesCleared, depletedCleared, orphanedGathers };
 }
 
@@ -360,14 +467,6 @@ export async function planRun(api, actor, action, { degree } = {}) {
   return { region, skill: picked.skill, rolls, encounter, plan: result.plan, days };
 }
 
-async function rollBack(undos) {
-  const failures = [];
-  for (const undo of [...undos].reverse()) {
-    try { await undo.run(); } catch (error) { failures.push(`${undo.what} (${error.message})`); }
-  }
-  if (failures.length) throw new Error(`could not undo: ${failures.join("; ")}. Check the scene by hand (api.clearMap clears what an expedition placed).`);
-}
-
 /**
  * Write the plan to the scene: the hidden node tokens (new tokens at the anchors' positions), the anchors marked
  * occupied, then the scene's GM-only state. Returns an async undo() that puts everything back; a failure part-way
@@ -381,8 +480,6 @@ export async function applyPlan(api, actor, run) {
   }
   const nodeActor = await ensureNodeActor();
   const undos = [];
-  const previousState = sceneState(scene.id);
-  const hadState = scene.id in readAllState();
   try {
     let created = [];
     if (run.plan.activations.length) {
@@ -395,18 +492,32 @@ export async function applyPlan(api, actor, run) {
       undos.push({ what: "the occupied anchors", run: () => scene.updateEmbeddedDocuments("Token", run.plan.activations.map(act => vacateUpdate(act.anchorId))) });
     }
     const entry = { at: Date.now(), actorName: actor.name, region: run.region.id, days: run.days, placed: run.plan.activations.length, encounter: run.encounter.encounter };
-    const next = {
-      ...previousState,
-      encounter: { active: run.encounter.encounter, forced: run.encounter.forced, at: entry.at, by: actor.name },
-      prepared: [...previousState.prepared, entry].slice(-EXPLORATION.preparedLogMax)
-    };
-    await writeSceneState(scene.id, next);
-    undos.push({ what: "the scene's expedition state", run: () => writeSceneState(scene.id, hadState ? previousState : null) });
+    // Only the keys this expedition changes are written, and only those are put back: `encounter`, and its own row in `prepared` (plus the oldest row its append pushed out of the
+    // capped list). `searches`, `revealed` and `depleted` are never touched, so a search or a reveal that lands while the expedition runs survives its undo.
+    let before = null;
+    await changeSceneState(scene.id, (state, had) => {
+      const combined = [...state.prepared, entry];
+      const prepared = combined.slice(-EXPLORATION.preparedLogMax);
+      before = { existed: had, encounter: state.encounter, pushedOut: combined.slice(0, combined.length - prepared.length) };
+      return { ...state, encounter: { active: run.encounter.encounter, forced: run.encounter.forced, at: entry.at, by: actor.name }, prepared };
+    });
+    undos.push({
+      what: "the scene's expedition state",
+      run: () => changeSceneState(scene.id, state => {
+        const ours = row => row.at === entry.at && row.actorName === entry.actorName && row.region === entry.region;
+        const next = {
+          ...state,
+          encounter: state.encounter?.at === entry.at ? before.encounter : state.encounter,       // a later expedition's encounter is not ours to take back
+          prepared: [...before.pushedOut, ...state.prepared.filter(row => !ours(row))]
+        };
+        return !before.existed && isEmptyState(next) ? null : next;
+      })
+    });
   } catch (error) {
-    await rollBack(undos).catch(rollbackError => { throw new Error(`${error.message}. ${rollbackError.message}`); });
+    await undoAll(undos, "Check the scene by hand (api.clearMap clears what an expedition placed).").catch(rollbackError => { throw new Error(`${error.message}. ${rollbackError.message}`); });
     throw error;
   }
-  return () => rollBack(undos);
+  return () => undoAll(undos, "Check the scene by hand (api.clearMap clears what an expedition placed).");
 }
 
 /** Tell the GMs what happened. Players are told nothing here: their result stays with the GM. */
@@ -446,9 +557,19 @@ export async function runSearch({ actorId, sceneId, userId }) {
   if (!user.isGM && !actor.testUserPermission(user, "OWNER")) return { message: "You can only search with a character you own.", spotted: [] };
   if (![...scene.tokens].some(t => t.actorId === actor.id)) return generic; // not on this scene: nothing happens, nothing is used up
 
-  const state = sceneState(scene.id);
-  if (state.searches[actor.id]) return { message: SEARCHED_ALREADY_TEXT, spotted: [] };
-  await writeSceneState(scene.id, { ...state, searches: { ...state.searches, [actor.id]: Date.now() } }); // used up first: a crash cannot give a free retry
+  // The attempt is claimed first (a crash cannot give a free retry), and the check and the claim are ONE step under the lock: two searches by one character at once make one attempt.
+  let alreadySearched = false;
+  try {
+    await changeSceneState(scene.id, state => {
+      if (state.searches[actor.id]) { alreadySearched = true; return undefined; }
+      return { ...state, searches: { ...state.searches, [actor.id]: Date.now() } };
+    });
+  } catch (error) {
+    // A damaged expedition state: nothing was rolled or used up. A player gets a plain refusal (no word about why); a GM gets the real one.
+    if (error instanceof ExplorationStateDamaged && !user.isGM) throw refusal(SEARCH_OFF_TEXT);
+    throw error;
+  }
+  if (alreadySearched) return { message: SEARCHED_ALREADY_TEXT, spotted: [] };
 
   const { total, natural } = await adapter.rollPerception(actor, { createMessage: false });
   const hiddenNodes = [...scene.tokens].map(t => ({ t, record: readRecord(t) }))
@@ -458,18 +579,23 @@ export async function runSearch({ actorId, sceneId, userId }) {
 
   if (spottedNodes.length) {
     const now = Date.now();
-    const known = listOf(actor.getFlag(MODULE_ID, "knownNodes"));
-    const afterState = sceneState(scene.id);
     const entries = spottedNodes.map(n => ({ sceneId: scene.id, tokenId: n.id, name: n.token.name, nodeType: n.record.nodeType, tier: n.record.tier, at: now }));
-    await writeSceneState(scene.id, { ...afterState, revealed: [...afterState.revealed, ...entries.map(e => ({ tokenId: e.tokenId, name: e.name, nodeType: e.nodeType, by: actor.name, at: now }))] });
-    try {
-      await actor.update({ [`flags.${MODULE_ID}.knownNodes`]: [...known, ...entries] });
-      await scene.updateEmbeddedDocuments("Token", spottedNodes.map(n => revealUpdate(n.id, actor.name)));
-    } catch (error) {
-      await actor.update({ [`flags.${MODULE_ID}.knownNodes`]: known }).catch(() => {});
-      await writeSceneState(scene.id, afterState).catch(() => {});
-      throw error;
-    }
+    const revealedRows = entries.map(e => ({ tokenId: e.tokenId, name: e.name, nodeType: e.nodeType, by: actor.name, at: now }));
+    // The character's knownNodes list is read, changed and written under the ACTOR's lock (two searches by one character on two scenes at once used to drop an entry). Lock order: the actor lock first,
+    // then the explorationState leaf lock inside it (changeSceneState); the actor lock is never taken inside that one.
+    await withLocks([actorKey(actor)], async () => {
+      const known = listOf(actor.getFlag(MODULE_ID, "knownNodes"));
+      await changeSceneState(scene.id, state => ({ ...state, revealed: [...state.revealed, ...revealedRows] }));
+      try {
+        await actor.update({ [`flags.${MODULE_ID}.knownNodes`]: [...known, ...entries] });
+        await scene.updateEmbeddedDocuments("Token", spottedNodes.map(n => revealUpdate(n.id, actor.name)));
+      } catch (error) {
+        await actor.update({ [`flags.${MODULE_ID}.knownNodes`]: known }).catch(() => {});
+        // take back only the rows this search added (the search's own claim stays: the attempt was used)
+        await changeSceneState(scene.id, state => ({ ...state, revealed: state.revealed.filter(r => !(r.at === now && revealedRows.some(own => own.tokenId === r.tokenId))) })).catch(() => {});
+        throw error;
+      }
+    });
     await noteNodesFound(globalThis.game?.modules?.get?.(MODULE_ID)?.api?.definitions, actor, spottedNodes.map(n => ({ nodeType: n.record.nodeType, region: n.record.region })));   // best-effort
   }
 
@@ -477,7 +603,7 @@ export async function runSearch({ actorId, sceneId, userId }) {
   const message = searchMessage(names);
   try {
     const owners = ownerUserIds(actor);
-    if (owners.length) await ChatMessage.create({ whisper: owners, speaker: ChatMessage.getSpeaker({ actor }), content: `<p>${message}</p>` });
+    if (owners.length) await ChatMessage.create({ whisper: owners, speaker: ChatMessage.getSpeaker({ actor }), content: `<p>${esc(message)}</p>` });
     gmLog.record({
       kind: "search", actorId: actor.id, actorName: actor.name,
       text: `${actor.name} searched ${scene.name}: Perception total ${total}${natural === null ? "" : ` (natural ${natural})`}. Found ${names.length} of ${hiddenNodes.length} hidden node(s)${spottedNodes.length ? `: ${spottedNodes.map(n => `${n.token.name} (DC ${n.dc})`).join(", ")}` : ""}.`,

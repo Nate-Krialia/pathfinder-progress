@@ -44,13 +44,15 @@ test("the character switcher shows only when there is more than one character", 
   assert.deepEqual(two.options.map(o => [o.id, o.current]), [["a", false], ["b", true]]);
 });
 
-test("ALL tabs are listed; Formulae, Research and Compendium work, the others say they are coming later", () => {
+test("ALL tabs are listed; Formulae, Research, Explore and Compendium work, the others say they are coming later", () => {
   const tabs = tabRow("formulae");
   assert.deepEqual(tabs.map(t => t.id), ["formulae", "research", "commissions", "explore", "workshop", "compendium"]);
-  assert.deepEqual(tabs.filter(t => t.working).map(t => t.id), ["formulae", "research", "compendium"]);
+  assert.deepEqual(tabs.filter(t => t.working).map(t => t.id), ["formulae", "research", "explore", "compendium"]);
   assert.ok(tabs.filter(t => !t.working).every(t => /coming later/.test(t.text)));
-  const model = hubModel(makeFacts(), makeState({ tab: "explore" }));
+  assert.deepEqual(tabs.filter(t => !t.working).map(t => t.id), ["commissions", "workshop"]);
+  const model = hubModel(makeFacts(), makeState({ tab: "commissions" }));
   assert.deepEqual([model.body.kind, model.body.text], ["placeholder", "Coming in a later stage"]);
+  assert.equal(hubModel(makeFacts(), makeState({ tab: "explore" })).body.kind, "explore", "Explore is a real tab now");
 });
 
 // The list ---------------------------------------------------------------------------------------------------------------

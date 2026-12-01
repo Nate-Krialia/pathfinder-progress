@@ -6,7 +6,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { as, enableEcho, getApi, world } from "./fake-world.js";
+import { M, addNode, as, enableEcho, getApi, nodeOf, world } from "./fake-world.js";
 import { build } from "../scripts/hub/app.js";
 import { installHubHooks } from "../scripts/hub/live.js";
 import { installFakeApplication } from "./fake-application.js";
@@ -100,3 +100,53 @@ flows("a line still clears when something ELSE changes the queue afterwards (the
   await settle();
   assert.equal(live(), "", "the line goes when the queue changes from elsewhere");
 });
+
+// Explore tab (slice 1): the queued line and the row survive the update echo of our own write -----------------------------------------------------------
+for (const delay of DELAYS) {
+  test(`ECHO ${delay}ms: queue an expedition and cancel it: the line and the row survive the update echo`, async () => {
+    const w = await player();
+    await as(w.gm, () => api().tagScene(w.table, "oak-wood"));
+    await as(w.annUser, () => api().definitions.refresh());
+    globalThis.canvas.scene = w.table;
+    const ui = await openWithEcho(w, delay, "explore");
+    try {
+      await ui.press("select-region", '[data-region="oak-wood"]');
+      await ui.press("set-explore-skill", '[data-skill="survival"]');
+      await ui.press("queue-explore");
+      await ui.settle();
+      assert.match(ui.live(), /^Queued: Oak Wood, \d+ days?\. Waiting on the GM\.$/, "the line is still there after the echo");
+      assert.match(ui.main(), /Oak Wood: \d+ days?/);
+      await ui.press("cancel-queued");
+      await ui.settle();
+      assert.match(ui.live(), /^Cancelled: Oak Wood\. Your days came back\.$/);
+      assert.doesNotMatch(ui.main(), /Oak Wood: \d+ days?/);
+    } finally { globalThis.canvas.scene = null; await ui.finish(); }
+  });
+}
+
+// Explore tab (slice 2): gather from a spotted node. The line, the Queued mark and the row survive the update echo of our own writes -----------------------------------
+for (const delay of DELAYS) {
+  test(`ECHO ${delay}ms: queue a gather and cancel it: the line, the Queued mark and the row survive the update echo`, async () => {
+    const w = await player();
+    const { token } = await addNode(w.table, { revealed: true, charges: 3 }, { name: "Herb Patch" });
+    await w.ann.update({ [`flags.${M}.knownNodes`]: [{ sceneId: w.table.id, tokenId: token.id, name: "Herb Patch", nodeType: "herb", at: 1 }] });
+    globalThis.canvas.scene = w.table;
+    const ui = await openWithEcho(w, delay, "explore");
+    try {
+      await wait(80);
+      const skill = ui.app.element.querySelector('[data-action="gather-node"]').dataset.skill;
+      await ui.press("gather-node", `[data-skill="${skill}"]`);
+      await ui.settle();
+      assert.equal(ui.live(), "Queued: Gather at Herb Patch. Waiting on the GM.", "the line is still there after the echo");
+      assert.match(ui.main(), /Gather at Herb Patch/);
+      assert.equal(ui.app.element.querySelectorAll('[data-action="gather-node"]').length, 0, "no second gather on a queued node");
+      assert.equal(nodeOf(token).reservedCharges, 1);
+      await ui.press("cancel-queued");
+      await ui.settle();
+      assert.equal(ui.live(), "Cancelled: Gather at Herb Patch.");
+      assert.doesNotMatch(ui.main(), /Gather at Herb Patch/);
+      assert.ok(ui.app.element.querySelectorAll('[data-action="gather-node"]').length >= 1, "the button is back");
+      assert.equal(nodeOf(token).reservedCharges, undefined);
+    } finally { globalThis.canvas.scene = null; await ui.finish(); }
+  });
+}

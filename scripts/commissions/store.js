@@ -24,11 +24,14 @@ import { rawList, readFormulaList } from "../research/store.js";
 import { feeForTier } from "../stations/fees.js";
 import { actorNameOf, readStations, townOfActor } from "../stations/store.js";
 import { esc } from "../queue/review.js";
+import { resultRecipients, whisper } from "../chat.js";
+import { consumeStackWithUndo, undoAll } from "../queue/common.js";
 import { buildCommission, checkStep, commissionWarnings, gpText, isOpen, suggestPayout, toCopper } from "./commission.js";
 import { ledgerChanges } from "./changes.js";
 import { affordabilityErrors, buildSteps } from "./escrow.js";
 import { addLoan, dropLoan } from "./loans.js";
-import { readCommissions, writeCommissions } from "./list.js";
+import { changeCommissions, readCommissions } from "./list.js";
+import { withLock } from "../queue/lock.js";
 import * as tagState from "../tags/state.js";
 
 /** A request that can never succeed as stated (wrong status, missing record). The queue removes these. */
@@ -74,22 +77,38 @@ function logEntry(c, entry, now = Date.now()) {
   return [...c.log, { at: now, ...entry }].slice(-COMMISSIONS.logMax);
 }
 
-/** Write the list with `next` in it, run `after`, and put the list back if `after` fails. */
+/**
+ * Write `next` into the list (under the list lock, only its own record), run `after`, and if `after` fails put back ONLY this record (what it was, or nothing): another commission's
+ * change that landed meanwhile stays. `after` runs outside the list lock.
+ */
 async function withRecord(next, after) {
-  const before = readCommissions();
-  const exists = before.some(c => c.id === next.id);
-  await writeCommissions(exists ? before.map(c => (c.id === next.id ? next : c)) : [...before, next]);
+  let previous;
+  await changeCommissions(list => {
+    const at = list.findIndex(c => c.id === next.id);
+    previous = at < 0 ? undefined : structuredClone(list[at]);
+    if (at < 0) list.push(next); else list[at] = next;
+  });
   try {
     await after();
   } catch (error) {
     try {
-      await writeCommissions(before);
+      await changeCommissions(list => {
+        const at = list.findIndex(c => c.id === next.id);
+        if (previous === undefined) { if (at >= 0) list.splice(at, 1); } else if (at >= 0) list[at] = previous; else list.push(previous);
+      });
     } catch (restoreError) {
       console.error(`${MODULE_ID} | a commission step failed AND the commission list could not be restored`, restoreError);
     }
     throw error;
   }
 }
+
+/**
+ * One commission, one step at a time: accept, decline, cancel and craft of the SAME commission run one after another, each reading the commission fresh once it holds the lock. A craft
+ * used to read the commission, roll, move gold and items, and then write its own copy over a cancel that had landed meanwhile (delivered, with the gold and the item gone).
+ * Lock order: node, then actor, then THIS (commission:<id>), then the leaf locks (commissionList, tagCrafted, auditLedger).
+ */
+const commissionKey = id => `commission:${id}`;
 
 /** Update an actor's formula and project lists (plus any extra flat update) through the audit commit. */
 async function commitCrafter(actor, { formulas, projects, extra = {}, note }) {
@@ -140,7 +159,7 @@ export async function issue(api, spec) {
   if (!built.ok) throw new Error(`issue: ${built.errors.join("; ")}`);
   const access = findFormula(readFormulaList(crafter), recipe.id)?.access ?? null;
   const commission = { ...built.commission, log: [{ at: Date.now(), text: "issued by the GM" }] };
-  await writeCommissions([...readCommissions(), commission]);
+  await changeCommissions(list => { list.push(commission); });
   return { commission, warnings: commissionWarnings(commission, access), suggestion };
 }
 
@@ -161,8 +180,8 @@ export async function createFromRequest(api, patronActor, action) {
   }, { id, now: Date.now(), slotNames: recipe.slots.map(s => s.name) });
   if (!built.ok) refuse(built.errors.join("; "));
   const commission = { ...built.commission, log: [{ at: Date.now(), text: `requested by ${patronActor.name}` }] };
-  await writeCommissions([...readCommissions(), commission]);
-  return commission;
+  // Idempotent by action id, decided INSIDE the lock: two resolves of one request make one commission.
+  return changeCommissions(list => list.find(c => c.id === id) ?? (list.push(commission), commission));
 }
 
 // Accept, decline, cancel ------------------------------------------------------------------------------------
@@ -178,8 +197,11 @@ function openOrRefuse(id, step, actorId, isGM) {
  * The crafter accepts. A copy is learned for good now; a loan appears on the crafter for this commission.
  * options.as = "loan" turns a copy offer into a loan. options.extraUpdate is merged into the crafter's update.
  */
-export async function acceptStep(api, id, { as, actorId, extraUpdate = {} } = {}) {
+export async function acceptStep(api, id, options = {}) {
   requireGM("accept");
+  return withLock(commissionKey(id), () => acceptLocked(api, id, options));
+}
+async function acceptLocked(api, id, { as, actorId, extraUpdate = {} } = {}) {
   const c = openOrRefuse(id, "accept", actorId ?? readCommissions().find(x => x.id === id)?.crafter, true);
   if (as !== undefined && as !== "loan") throw new Error('accept: "as" can only be "loan"');
   if (as === "loan" && c.access !== "copy") throw new Error("accept: only a copy offer can be taken as a loan instead");
@@ -207,8 +229,11 @@ export async function acceptStep(api, id, { as, actorId, extraUpdate = {} } = {}
   return next;
 }
 
-export async function declineStep(id, { actorId } = {}) {
+export async function declineStep(id, options = {}) {
   requireGM("decline");
+  return withLock(commissionKey(id), () => declineLocked(id, options));
+}
+async function declineLocked(id, { actorId } = {}) {
   const c = openOrRefuse(id, "decline", actorId ?? readCommissions().find(x => x.id === id)?.crafter, true);
   const next = { ...c, status: "declined", log: logEntry(c, { text: "declined" }) };
   await withRecord(next, async () => {});
@@ -216,8 +241,11 @@ export async function declineStep(id, { actorId } = {}) {
 }
 
 /** Cancel before delivery. Nothing was held, so nothing is refunded; a loan disappears, a copy stays. */
-export async function cancelStep(id, { actorId, reason } = {}) {
+export async function cancelStep(id, options = {}) {
   requireGM("cancel");
+  return withLock(commissionKey(id), () => cancelLocked(id, options));
+}
+async function cancelLocked(id, { actorId, reason } = {}) {
   const c = openOrRefuse(id, "cancel", actorId ?? "", true);
   const next = { ...c, status: "cancelled", log: logEntry(c, { text: `cancelled${reason ? `: ${reason}` : ""}` }) };
   const crafter = game.actors.get(c.crafter);
@@ -296,49 +324,40 @@ export function prepareCommissionCraft(api, id, options = {}) {
 }
 
 // Applying steps, with an undo for each --------------------------------------------------------------------------
-async function rollBack(undos) {
-  const failures = [];
-  for (const undo of [...undos].reverse()) {
-    try { await undo.run(); } catch (error) { failures.push(`${undo.what} (${error.message})`); }
+/**
+ * Move the gold and items the steps call for. Every write adds its undo to `undos` (the CALLER's list, which also holds what was written before this, such as the frozen record); a failure
+ * throws and the caller rolls the whole list back once. Returns the crafted ingredients whose frozen record is held: { actor, stackId, freezeId }.
+ */
+async function applySteps(steps, actors, undos) {
+  const holds = [];
+  for (const step of steps) {
+    const actor = actors.get(step.actorId);
+    if (step.op === "consume") {
+      // One stack at a time, each with its own undo, so a failure part-way through is fully reversible.
+      for (const [stackId, units] of Object.entries(step.byStack)) {
+        // a crafted ingredient's frozen record is held while the item is out of the bag (see consumeStackWithUndo)
+        const { freezeId } = await consumeStackWithUndo(actor, stackId, units, undos);
+        if (freezeId) holds.push({ actor, stackId, freezeId });
+      }
+    } else if (step.op === "gold") {
+      const apply = step.copper < 0 ? () => adapter.removeCopper(actor, -step.copper) : () => adapter.addCopper(actor, step.copper);
+      const reverse = step.copper < 0 ? () => adapter.addCopper(actor, -step.copper) : () => adapter.removeCopper(actor, step.copper);
+      await apply();
+      undos.push({ what: `${step.copper / 100} gp on ${actor.name}`, run: reverse });
+    } else if (step.op === "item") {
+      const created = await adapter.createItemOnActor(actor, step.data);
+      undos.push({ what: `the item on ${actor.name}`, run: () => created.delete() });
+    }
   }
-  if (failures.length) throw new Error(`could not undo: ${failures.join("; ")}. Check these by hand.`);
+  return holds;
 }
 
-async function applySteps(steps, actors) {
-  const undos = [];
-  try {
-    for (const step of steps) {
-      const actor = actors.get(step.actorId);
-      if (step.op === "consume") {
-        // One stack at a time, each with its own undo, so a failure part-way through is fully reversible.
-        for (const [stackId, units] of Object.entries(step.byStack)) {
-          const item = actor.items.get(stackId);
-          const snapshot = { quantity: item.system?.quantity ?? 1, data: item.toObject() };
-          await adapter.consumeMaterialStacks(actor, { [stackId]: units });
-          undos.push({
-            what: `materials on ${actor.name}`,
-            run: async () => {
-              const existing = actor.items.get(stackId);
-              if (existing) await existing.update({ "system.quantity": snapshot.quantity });
-              else await adapter.createItemOnActor(actor, snapshot.data);
-            }
-          });
-        }
-      } else if (step.op === "gold") {
-        const apply = step.copper < 0 ? () => adapter.removeCopper(actor, -step.copper) : () => adapter.addCopper(actor, step.copper);
-        const reverse = step.copper < 0 ? () => adapter.addCopper(actor, -step.copper) : () => adapter.removeCopper(actor, step.copper);
-        await apply();
-        undos.push({ what: `${step.copper / 100} gp on ${actor.name}`, run: reverse });
-      } else if (step.op === "item") {
-        const created = await adapter.createItemOnActor(actor, step.data);
-        undos.push({ what: `the item on ${actor.name}`, run: () => created.delete() });
-      }
-    }
-  } catch (error) {
-    await rollBack(undos).catch(rollbackError => { throw new Error(`${error.message}. ${rollbackError.message}`); });
-    throw error;
+/** The craft has committed: a crafted ingredient that was used up takes its held record with it; one that is still in the bag has its hold lifted. Best-effort, logged. */
+async function settleHolds(holds) {
+  for (const { actor, stackId, freezeId } of holds) {
+    try { await (actor.items.get(stackId) ? tagState.releaseFrozen(freezeId) : tagState.removeFrozen(freezeId)); }
+    catch (error) { console.error(`${MODULE_ID} | could not settle a crafted ingredient's frozen record`, error); }
   }
-  return undos;
 }
 
 const inFlight = new Set();
@@ -354,7 +373,7 @@ export async function craftForCommission(api, id, options = {}) {
   if (inFlight.has(id)) throw new Error(`craft: commission "${id}" is already being crafted`);
   inFlight.add(id);
   try {
-    return await craftLocked(api, id, options);
+    return await withLock(commissionKey(id), () => craftLocked(api, id, options));
   } finally {
     inFlight.delete(id);
   }
@@ -435,43 +454,47 @@ async function craftLocked(api, id, options) {
   if (delivered) formulas = dropLoan(formulas, c.id).list;
 
   // ---- The steps that move gold and items ----
-  let itemData = null;
-  let frozenRef = null;
-  if (outcome.made && patronActor) {
-    const base = await adapter.loadItemSource(plan.outputUuid);
-    frozenRef = await tagState.freezeCraft(plan);        // Slice 2b: the tagged part of the craft, frozen on the GM client (the item carries only an opaque id)
-    itemData = adapter.buildCraftedItemData(base, plan.description, {
-      ...plan.provenance, crafter: crafter.id, degree: outcome.degree, commission: c.id, patron: patronActor.id, ...(frozenRef ? { freezeId: frozenRef.id } : {})
-    }, { name: plan.resultName ?? undefined });
-  }
-  const supplier = c.materialsFrom === "npc" ? { kind: "npc" } : { kind: c.materialsFrom, actorId: ready.ctx.supplierActor.id };
-  const steps = buildSteps({ patron: c.patron, crafterId: crafter.id, supplier, outcome, payoutCopper: toCopper(c.payout), itemData });
-
-  const consumedUnits = outcome.consumed.filter(u => u.units > 0).map(u => ({ materialId: u.materialId, units: u.units }));
-  const entry = {
-    at: now, type: "craft", degree: outcome.degree, made: outcome.made,
-    feeGp: patronActor ? plan.fee : 0, feePayer: patronActor ? patronActor.name : "waived (NPC patron)",
-    materialsFrom: c.materialsFrom, materialsConsumed: consumedUnits, materialsKept: outcome.kept.filter(u => u.units > 0).map(u => ({ materialId: u.materialId, units: u.units })),
-    ...(outcome.made ? { itemName: plan.resultName ?? plan.recipeName, itemTo: patronActor ? patronActor.name : "no item (NPC patron)", payoutGp: c.payout, payoutFrom: patronActor ? patronActor.name : "the NPC" } : {}),
-    ...(Object.keys(learnLog).length ? { learn: learnLog } : {})
-  };
-  const next = {
-    ...c, attempts: c.attempts + 1, learnAttempted: c.learnAttempted || learn.eligible,
-    status: outcome.made ? "delivered" : "inProgress",
-    ...(outcome.made ? { delivered: { itemName: plan.resultName ?? plan.recipeName, degree: outcome.degree, at: now } } : {}),
-    log: logEntry(c, entry, now)
-  };
-
-  // ---- Writes ----
-  const actors = new Map([[crafter.id, crafter], ...(patronActor ? [[patronActor.id, patronActor]] : [])]);
-  const undos = await applySteps(steps, actors);
-  if (frozenRef) undos.push({ what: "the frozen tag result", run: () => frozenRef.undo() });
+  // Everything written from here on is undone, in reverse, if any later step fails. The frozen record is the FIRST thing written, so its undo is registered the moment it exists: a
+  // failure while the item data, the steps or the log entry are being built can no longer leave a record that no item carries.
+  const undos = [];
+  let holds = [], steps, entry, next;
   try {
+    let itemData = null;
+    if (outcome.made && patronActor) {
+      const base = await adapter.loadItemSource(plan.outputUuid);
+      const frozenRef = await tagState.freezeCraft(plan);        // Slice 2b: the tagged part of the craft, frozen on the GM client (the item carries only an opaque id)
+      if (frozenRef) undos.push({ what: "the frozen tag result", run: () => frozenRef.undo() });
+      itemData = adapter.buildCraftedItemData(base, plan.description, {
+        ...plan.provenance, crafter: crafter.id, degree: outcome.degree, commission: c.id, patron: patronActor.id, ...(frozenRef ? { freezeId: frozenRef.id } : {})
+      }, { name: plan.resultName ?? undefined });
+    }
+    const supplier = c.materialsFrom === "npc" ? { kind: "npc" } : { kind: c.materialsFrom, actorId: ready.ctx.supplierActor.id };
+    steps = buildSteps({ patron: c.patron, crafterId: crafter.id, supplier, outcome, payoutCopper: toCopper(c.payout), itemData });
+
+    const consumedUnits = outcome.consumed.filter(u => u.units > 0).map(u => ({ materialId: u.materialId, units: u.units }));
+    entry = {
+      at: now, type: "craft", degree: outcome.degree, made: outcome.made,
+      feeGp: patronActor ? plan.fee : 0, feePayer: patronActor ? patronActor.name : "waived (NPC patron)",
+      materialsFrom: c.materialsFrom, materialsConsumed: consumedUnits, materialsKept: outcome.kept.filter(u => u.units > 0).map(u => ({ materialId: u.materialId, units: u.units })),
+      ...(outcome.made ? { itemName: plan.resultName ?? plan.recipeName, itemTo: patronActor ? patronActor.name : "no item (NPC patron)", payoutGp: c.payout, payoutFrom: patronActor ? patronActor.name : "the NPC" } : {}),
+      ...(Object.keys(learnLog).length ? { learn: learnLog } : {})
+    };
+    next = {
+      ...c, attempts: c.attempts + 1, learnAttempted: c.learnAttempted || learn.eligible,
+      status: outcome.made ? "delivered" : "inProgress",
+      ...(outcome.made ? { delivered: { itemName: plan.resultName ?? plan.recipeName, degree: outcome.degree, at: now } } : {}),
+      log: logEntry(c, entry, now)
+    };
+
+    // ---- Writes ----
+    const actors = new Map([[crafter.id, crafter], ...(patronActor ? [[patronActor.id, patronActor]] : [])]);
+    holds = await applySteps(steps, actors, undos);
     await withRecord(next, () => commitCrafter(crafter, { formulas, projects, extra: options.extraUpdate, note: `commission ${c.id}` }));
   } catch (error) {
-    await rollBack(undos).catch(rollbackError => { throw new Error(`${error.message}. ${rollbackError.message}`); });
+    await undoAll(undos).catch(rollbackError => { throw new Error(`${error.message}. ${rollbackError.message}`); });
     throw error;
   }
+  await settleHolds(holds);
 
   if (outcome.made) {
     // The crafter learns what they made (a loaned formula teaches the CRAFTER). The formula's owner (the patron) learns too only if the tunable says so.
@@ -486,14 +509,15 @@ async function craftLocked(api, id, options) {
 
 async function postCraftChat({ c, crafter, patronActor, plan, outcome, entry, next }) {
   const feeText = patronActor ? `Fee paid by ${esc(patronActor.name)}: ${outcome.feeConsumed} gp.` : "Fee waived (paid by the NPC patron).";
-  const lines = [formatSummary({ crafterName: esc(crafter.name), plan, outcome, itemName: next.delivered?.itemName, feeText })];
+  const lines = [formatSummary({ crafterName: crafter.name, plan, outcome, itemName: next.delivered?.itemName, feeText })];
   lines.push(`Commission for <strong>${esc(patronName(c))}</strong>: ${outcome.made ? `delivered${patronActor ? "" : " (no item changes hands for an NPC patron)"}; payout ${esc(gpText(toCopper(c.payout)))}.` : "still open; no payout yet."}`);
-  if (entry.learn?.degree) lines.push(`Learn roll: progress ${entry.learn.progress}/${entry.learn.threshold}${entry.learn.completed ? " - formula learned!" : ""}.`);
   try {
     await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: crafter }), content: lines.join("<br>") });
   } catch (error) {
     console.error(`${MODULE_ID} | the commission craft is saved, but the chat message failed`, error);
   }
+  // The learn roll's progress is n/threshold. A formula project's "n of m" is shown to players on purpose (docs/11b), so it IS in this whisper to the crafter's owners and the GM; it is never put on the public card (whisper() logs its own failure). The roll total and the DC are not in it.
+  if (entry.learn?.degree) await whisper(resultRecipients(crafter), `<p>Learn roll for <strong>${esc(crafter.name)}</strong>: progress ${entry.learn.progress}/${entry.learn.threshold}${entry.learn.completed ? " - formula learned!" : ""}.</p>`);
 }
 
 // The queue ------------------------------------------------------------------------------------------------------

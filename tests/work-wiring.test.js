@@ -232,7 +232,8 @@ async function world({ iron = 3, fang = 3, copper = 2000, downtime = 6, withGM =
         // Like the REAL socketlib: if the handler throws, the caller never sees the message, only this generic text.
         // (The real reason stays in the GM's console.) A guarded handler never throws, so this must never happen.
         try {
-          return await als.run({ user: gm }, () => env.handlers.get(name).call(env.relayContext, payload));
+          const sender = game.user.id;       // like the REAL socketlib: the handler's `this.socketdata.userId` is the user who SENT the message (the relayed search takes its user from here)
+          return await als.run({ user: gm }, () => env.handlers.get(name).call(env.relayContext ?? { socketdata: { userId: sender } }, payload));
         } catch (error) {
           env.handlerThrows.push({ name, message: error.message });
           throw new Error(`An exception occured during remote execution of handler '${name}'. Please see Gamemaster's error console for details.`);
@@ -662,8 +663,11 @@ test("another player cannot cancel someone else's queued item, or queue for thei
   env.relayContext = { socketdata: { userId: "u-bob" } };
   await assert.rejects(as(w.annUser, () => api.queue.cancel(w.ann, action.id)), /cancel: Bob does not own Ann/, "the sender socketlib reports wins over the id in the payload");
   env.relayContext = undefined;
+  // No socket sender: a payload id is NOT believed (only the local GM's own id is, for a direct call on the GM client), whoever it names
   assert.deepEqual(await env.handlers.get("queueCancel")({ actorId: w.ann.id, actionId: action.id, userId: "u-nobody" }),
-    { __relay: "refused", message: 'the GM client does not know the user "u-nobody"' }, "a guarded handler returns the refusal as data");
+    { __relay: "refused", message: "This request did not say who is asking, so it was not done." }, "a guarded handler returns the refusal as data");
+  assert.deepEqual(await env.handlers.get("queueCancel")({ actorId: w.ann.id, actionId: action.id, userId: w.ann.owners?.[0] ?? "u-ann" }),
+    { __relay: "refused", message: "This request did not say who is asking, so it was not done." }, "not even the real owner's id in the payload counts without a sender");
   assert.equal(snapshot(w), before);
 
   // The owner can; the handler itself only ever runs on a GM client.
@@ -690,7 +694,7 @@ test("when no GM is connected, or the socket is missing, a player gets a plain m
 
 test("the real wiring registers the relay functions and exposes cancel on the api", async () => {
   await world();
-  assert.deepEqual([...env.handlers.keys()].sort(), ["definitionsFor", "queueCancel", "queueSubmit", "researchFollow", "search", "workshopAside", "workshopStart"]);
+  assert.deepEqual([...env.handlers.keys()].sort(), ["definitionsFor", "exploreView", "queueCancel", "queueSubmit", "researchFollow", "search", "workshopAside", "workshopStart"]);
   assert.equal(typeof api.queue.cancel, "function");
   assert.match(readFileSync("module.json", "utf8"), /"socket": true/);
 });
@@ -1160,10 +1164,10 @@ test("RELAY: guard() and unwrap() turn only Refusals into plain messages and eve
 
 test("RELAY: the module registers exactly the handlers we know about, and every one is guarded", async () => {
   await world();
-  assert.deepEqual([...env.handlers.keys()].sort(), ["definitionsFor", "queueCancel", "queueSubmit", "researchFollow", "search", "workshopAside", "workshopStart"]);
+  assert.deepEqual([...env.handlers.keys()].sort(), ["definitionsFor", "exploreView", "queueCancel", "queueSubmit", "researchFollow", "search", "workshopAside", "workshopStart"]);
   const source = readFileSync("scripts/socket.js", "utf8");
   const registers = source.split("\n").filter(line => /\.register\("/.test(line));
-  assert.equal(registers.length, 7);
+  assert.equal(registers.length, 8);
   for (const line of registers) assert.match(line, /register\("\w+", guard\("\w+",/, `an unguarded handler: ${line.trim()}`);
   // every file that relays through the socket unwraps what comes back
   for (const file of ["scripts/queue/work.js", "scripts/exploration/store.js"]) {
@@ -1189,7 +1193,7 @@ test("RELAY: walking every registered handler with refusals, nonsense and bugs: 
       }
     }
   });
-  assert.equal(results, 7 * payloads.length * 2);
+  assert.equal(results, 8 * payloads.length * 2);
   assert.deepEqual(env.handlerThrows, []);
 });
 
