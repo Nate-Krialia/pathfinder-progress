@@ -157,7 +157,7 @@ function researchDetail(d) {
 function spottedItem(item) {
   const g = item.gather;
   const buttons = g.kind === "ready" ? `<ul class="pfp-options">${g.skills.map(k => `<li>${button({
-    action: "gather-node", cls: "pfp-option", focus: `gather:${item.id}:${k.skill}`, data: { node: item.id, skill: k.skill },
+    action: "gather-node", cls: "pfp-option pfp-option-stack", focus: `gather:${item.id}:${k.skill}`, data: { node: item.id, skill: k.skill },
     label: `<span class="pfp-option-name">${esc(S.gatherButton)}</span><span class="pfp-option-tier">${esc(k.label)}${k.modifierText ? ` ${esc(k.modifierText)}` : ""}</span>`
   })}</li>`).join("")}</ul>` : "";
   const note = g.note ? `<p class="pfp-note">${esc(g.note)}</p>` : "";
