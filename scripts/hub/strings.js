@@ -127,8 +127,7 @@ export const S = {
     aside: message => `Couldn't put this aside: ${message}`,
     lead: message => `Couldn't start researching: ${message}`,
     explore: message => `Couldn't queue the expedition: ${message}`,
-    search: message => `Couldn't search: ${message}`,
-    gather: message => `Couldn't gather: ${message}`
+    search: message => `Couldn't search: ${message}`
   },
   noAnswer: "The GM didn't answer, try again",
   loadingNote: "Loading",

@@ -49,10 +49,11 @@ test("EXPLORE VIEW SPOOF: a Player who puts the GM's id (or Ann's) in the payloa
 
 test("EXPLORE VIEW LEAK SCAN: odd numbers planted on the node, its record and the spotted entry (a node that is NOT skipped) reach no part of the answer", async () => {
   const w = await world({ downtime: 12 });
-  const token = await spotted(w, { tier: 3, charges: 4242, perceptionDC: 7733, reservedCharges: 1, ladder: undefined });
+  const token = await spotted(w, { charges: 4242, perceptionDC: 7733, reservedCharges: 1 });          // (tier 1: the only tier the test registry has a herb ladder for, so the node is fully read)
   await w.ann.update({ [`flags.${M}.knownNodes`]: [entry(token, { sceneId: w.table.id, tier: 7731, explorationDC: 7737, spawnTable: [7739], encounterChance: 7741, charges: 7743 })] });
   const nodes = await view(w);
   assert.equal(nodes.length, 1, "the planted node was not skipped");
+  assert.deepEqual([nodes[0].available, nodes[0].skills.length > 0], [true, true], "and it was read in full (a described node with a free charge), so the planted record really went through the handler");
   const text = JSON.stringify(nodes);
   for (const canary of ["4242", "7731", "7733", "7737", "7739", "7741", "7743", "tier", "charges", "perceptionDC", "explorationDC", "spawnTable", "encounterChance", "Herb Patch", "herb"]) assert.ok(!text.includes(canary), `${canary} is not in the answer: ${text}`);
   assert.deepEqual(Object.keys(nodes[0]).sort(), KEYS);
