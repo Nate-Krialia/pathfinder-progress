@@ -153,6 +153,17 @@ function researchDetail(d) {
 }
 
 // Explore tab ---------------------------------------------------------------------------------------------------------------------------------
+/** One spotted node: its name, then what it offers (see gatherOf in viewmodels-explore.js): a button per skill, a wait, "Queued", or the one neutral line. */
+function spottedItem(item) {
+  const g = item.gather;
+  const buttons = g.kind === "ready" ? `<ul class="pfp-options">${g.skills.map(k => `<li>${button({
+    action: "gather-node", cls: "pfp-option", focus: `gather:${item.id}:${k.skill}`, data: { node: item.id, skill: k.skill },
+    label: `<span class="pfp-option-name">${esc(S.gatherButton)}</span><span class="pfp-option-tier">${esc(k.label)}${k.modifierText ? ` ${esc(k.modifierText)}` : ""}</span>`
+  })}</li>`).join("")}</ul>` : "";
+  const note = g.note ? `<p class="pfp-note">${esc(g.note)}</p>` : "";
+  return `<li>${esc(item.name)}${note}${buttons}</li>`;
+}
+
 function exploreList(list) {
   const cards = list.cards.map(c => `<li>${button({
     action: "select-region", cls: "pfp-card", focus: c.key, pressed: c.selected, data: { region: c.id },
@@ -161,7 +172,7 @@ function exploreList(list) {
   })}</li>`).join("");
   const spotted = list.spotted;
   return `<div class="pfp-pane pfp-list" data-scroll-key="list"><h2>${esc(list.heading)}</h2>${list.empty ? `<p class="pfp-empty">${esc(list.empty)}</p>${list.emptyLine ? `<p class="pfp-note">${esc(list.emptyLine)}</p>` : ""}` : `<ul class="pfp-cards">${cards}</ul>`}
-  <h3>${esc(spotted.heading)}</h3>${spotted.empty ? `<p class="pfp-empty">${esc(spotted.empty)}</p><p class="pfp-note">${esc(spotted.emptyLine)}</p>` : `<ul class="pfp-facts">${spotted.items.map(i => `<li>${esc(i.name)}</li>`).join("")}</ul>`}</div>`;
+  <h3>${esc(spotted.heading)}</h3>${spotted.empty ? `<p class="pfp-empty">${esc(spotted.empty)}</p><p class="pfp-note">${esc(spotted.emptyLine)}</p>` : `<ul class="pfp-facts">${spotted.items.map(spottedItem).join("")}</ul>`}</div>`;
 }
 
 function exploreDetail(tab) {

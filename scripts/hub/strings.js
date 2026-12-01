@@ -127,7 +127,8 @@ export const S = {
     aside: message => `Couldn't put this aside: ${message}`,
     lead: message => `Couldn't start researching: ${message}`,
     explore: message => `Couldn't queue the expedition: ${message}`,
-    search: message => `Couldn't search: ${message}`
+    search: message => `Couldn't search: ${message}`,
+    gather: message => `Couldn't gather: ${message}`
   },
   noAnswer: "The GM didn't answer, try again",
   loadingNote: "Loading",
@@ -221,6 +222,14 @@ export const S = {
   spottedHeading: "Things you've spotted",
   spottedNone: "Nothing spotted yet.",
   spottedNoneLine: "Searching the area can turn things up.",
+  // Gathering from a spotted node (slice 2). One neutral line wherever a reason could reveal how many charges a node has left; never a number, a tier or a refusal text.
+  gatherNotAvailable: "Not available right now",
+  gatherChecking: "Checking with the GM\u2026",
+  gatherQueuedBadge: "Queued",
+  gatherButton: "Gather",
+  gatherQueued: name => `Queued: Gather at ${name}. Waiting on the GM.`,
+  gatherCancelled: name => `Cancelled: Gather at ${name}.`,
+  gatherQueuedRow: name => `Gather at ${name}`,
 
   // Compendium tab
   compendiumHeading: "Compendium",

@@ -7,7 +7,9 @@
  * facts.explore: {
  *   regions: [{ id, name, danger|null, daysRequired, skills: [{ skill, label, modifier|null }] }]     the regions this player holds (a scene tag of theirs, as built today)
  *   queued:  [{ actionId, regionId, regionName, days, skill }]                                        this character's queued expeditions
- *   spotted: [{ id, name }]                                                                           api.explore.spotted: names only
+ *   spotted: [{ id, name, sceneId }]                                                                  api.explore.spotted: names and ids only
+ *   queuedGathers: [{ actionId, tokenId, nodeName }]                                                  this character's queued gathers (a gather costs no days)
+ *   nodes:   { state: "none" | "loading" | "ready" | "error", byId: { [tokenId]: { available, skills: [{ skill, label, modifier|null }] } } }   what the GM client said (api.explore.view)
  *   scene:   { open, hasToken: true | false | null }                                                  the scene being viewed; null = cannot tell (the server then decides)
  * }
  * state: regionId, exploreSkill, exploreDays (null = the region's minimum)
@@ -37,8 +39,40 @@ export const selectRegion = (state, regionId) => (state.regionId === regionId ? 
 export const setExploreSkill = (state, skill) => ({ ...state, exploreSkill: skill });
 export const stepExploreDays = (state, delta, region, freeDays) => ({ ...state, exploreDays: exploreDays(region, { exploreDays: exploreDays(region, state, freeDays) + delta }, freeDays) });
 
+/**
+ * What a spotted node offers: nothing yet (the GM client has not been asked), a wait, "Queued", one button per skill the node takes (each with the character's own modifier), or the one neutral line.
+ * Which reason a node is unavailable for (no free charge, not beside it, gone, a damaged state, a GM that is not there) is never known here, so none is ever shown.
+ */
+function gatherOf(node, queuedGathers, nodes) {
+  if (queuedGathers.some(q => q.tokenId === node.id)) return { kind: "queued", note: S.gatherQueuedBadge, skills: [] };
+  if (nodes.state === "none") return { kind: "none", note: null, skills: [] };
+  if (nodes.state === "loading") return { kind: "loading", note: S.gatherChecking, skills: [] };
+  const view = nodes.state === "ready" ? nodes.byId[node.id] : null;
+  if (!view?.available || !view.skills.length) return { kind: "unavailable", note: S.gatherNotAvailable, skills: [] };
+  return { kind: "ready", note: null, skills: view.skills.map(k => ({ skill: k.skill, label: k.label, modifierText: k.modifier === null || k.modifier === undefined ? null : S.modifierText(signed(k.modifier)) })) };
+}
+
+/** What api.queue.submit needs for a Gather button, or null while there is nothing to gather (also: which node and skill came from the screen is checked against what the model offers). */
+export function gatherRequest(facts, state, nodeId, skill) {
+  const node = facts.explore.spotted.find(n => n.id === nodeId);
+  const item = exploreTab(facts, state).list.spotted.items.find(i => i.id === nodeId);
+  if (!node || item?.gather.kind !== "ready" || !item.gather.skills.some(k => k.skill === skill)) return null;
+  return { sceneId: node.sceneId, tokenId: node.id, skill, name: node.name };
+}
+
+/**
+ * What the Hub says when a gather is refused. Only two texts ever reach the screen as they are: the GM not being connected, and the module's own "something went wrong" line. Every other refusal
+ * (a depleted node, every charge claimed, not found, no token, a skill the node does not take) could tell the player how many charges a node has left, so all of them become the one neutral line.
+ */
+export function gatherFailure(message) {
+  const text = String(message ?? "");
+  if (/The GM isn't connected right now, so this can't be done yet\./.test(text)) return "The GM isn't connected right now, so this can't be done yet.";
+  if (/^(Error: )?Something went wrong; tell the GM\.$/.test(text)) return "Something went wrong; tell the GM.";
+  return S.gatherNotAvailable;
+}
+
 export function exploreTab(facts, state) {
-  const { regions, queued, spotted, scene } = facts.explore;
+  const { regions, queued, queuedGathers, spotted, nodes, scene } = facts.explore;
   const gate = downtimeGate(facts.downtime);
   const selectedId = selectedRegionId(facts, state);
   const queuedRegions = new Set(queued.map(q => q.regionId));
@@ -51,10 +85,13 @@ export function exploreTab(facts, state) {
     heading: S.exploreHeading, cards,
     empty: regions.length === 0 ? (loading ? S.exploreLoading : S.exploreNone) : null,
     emptyLine: regions.length === 0 && !loading ? S.exploreNoneLine : null,
-    spotted: { heading: S.spottedHeading, items: spotted.map(n => ({ key: `spotted:${n.id}`, name: safeText(n.name, "A place you spotted") })), empty: spotted.length === 0 ? S.spottedNone : null, emptyLine: spotted.length === 0 ? S.spottedNoneLine : null }
+    spotted: { heading: S.spottedHeading, items: spotted.map(n => ({ key: `spotted:${n.id}`, id: n.id, name: safeText(n.name, "A place you spotted"), gather: gatherOf(n, queuedGathers, nodes) })), empty: spotted.length === 0 ? S.spottedNone : null, emptyLine: spotted.length === 0 ? S.spottedNoneLine : null }
   };
 
-  const queuedRows = queued.map(q => ({ actionId: q.actionId, text: S.exploreQueuedRow(q.regionName, q.days), cancel: S.cancelQueued }));
+  const queuedRows = [
+    ...queued.map(q => ({ actionId: q.actionId, text: S.exploreQueuedRow(q.regionName, q.days), cancel: S.cancelQueued })),
+    ...queuedGathers.map(q => ({ actionId: q.actionId, text: S.gatherQueuedRow(safeText(q.nodeName, "a place you spotted")), cancel: S.cancelQueued }))
+  ];
   const searchReason = !scene.open ? S.searchNoScene : scene.hasToken === false ? S.searchNoToken(facts.actor?.name ?? "This character") : null;
   const search = { heading: S.searchHeading, note: S.searchNote, button: { text: S.searchButton, disabled: searchReason !== null, reason: searchReason } };
 
