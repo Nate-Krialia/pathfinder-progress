@@ -32,6 +32,14 @@ test("docs/08 names the three repair tools and the backup keys", () => {
   assert.match(text, /Lock order[\s\S]*`explorationState`[\s\S]*expedition and research submits[\s\S]*`clearMap`/, "docs/08 states the lock order with the expedition and research submits, explorationState and clearMap");
 });
 
+test("docs/08 names every api.explore function", () => {
+  const text = read("docs/08-foundry-integration.md");
+  const line = text.split("\n").find(l => l.startsWith("- **`api.explore` (the Explore tab"));
+  assert.ok(line, "the api.explore bullet is there");
+  assert.deepEqual(keysOf("explore").filter(key => !new RegExp("`" + key + "\\(").test(line)), [], "an api.explore function the doc does not name");
+  assert.match(line, /Not available right now/);
+});
+
 test("wording that disagreed with the code is gone", () => {
   const changelog = read("CHANGELOG.md");
   assert.doesNotMatch(changelog, /Not yet: nested inheritance/, "nested inheritance is built");

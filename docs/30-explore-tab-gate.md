@@ -114,3 +114,65 @@ Run in a real world on PF2e 8.6.1 with a **GM window** and an **incognito Player
 **What to do and see:**
 - Run the CLEANUP block in the GM window again (it also removes `gate-g30-broken` and the `explorationState` copy in `tagBackup` if it is still there). It is safe to run twice.
 - You should see: each Gate G30 thing named as removed, then **nothing to remove** on a rerun.
+
+## Step 13 [GM]: plant a node for the Hero to gather from
+
+**What to do and see:**
+- Run the small block the Pipeline agent provides in the GM window (it needs Gate G30 Field active and downtime open): it places one revealed herb node with three charges on the scene, next to the Hero's token, and adds it to the Hero's list of spotted nodes (the same entry a search writes).
+- You should see: `REPORT` lines naming the node and its charges (GM side only; the Player never sees them) and `planted: true`.
+
+## Step 14 [Player]: the spotted node offers Gather
+
+**What to do and see:**
+- Open the Hub for Gate G30 Hero, press the **Explore** tab.
+- You should see: under **Things you've spotted** the node's name with **Checking with the GM…** for a moment, then one **Gather** button per skill the node takes, each with the Hero's own modifier (for example **Nature Your modifier +7**).
+- You should see: no tier, no DC, no charge count, no "free charge" or "claimed" wording anywhere on the tab.
+
+## Step 15 [Player]: queue a gather, then cancel it
+
+**What to do and see:**
+- Click one **Gather** button (`gather-node`).
+- You should see: the status line **Queued: Gather at <node name>. Waiting on the GM.**, **Queued** under the node (its Gather buttons gone), and a row **Gather at <node name>** with **Cancel** in the waiting list.
+- [GM] run the check block: the node holds one claimed charge and the Hero has one queued gather (GM side only).
+- Click **Cancel** (`cancel-queued`).
+- You should see: **Cancelled: Gather at <node name>.**, the row gone and the Gather buttons back.
+- [GM] run the check block again: the claim is gone.
+
+## Step 16 [Player]: a node that ran out says only one neutral line
+
+**What to do and see:**
+- [GM] run the block that claims all three charges of the node (as other players' queued gathers would).
+- [Player] with the Hub still open, click a **Gather** button that is still on screen (the Hub has not asked again yet), or reopen the tab and look.
+- You should see: **Not available right now** and nothing else: no "depleted", no "charge", no "claimed", no "has not been found" and no name of a reason, on the status line or anywhere on the page. The Gather buttons are gone after the Hub asks again.
+- You should see: nothing was queued for the Hero.
+
+## Step 17 [Player] and [GM]: no GM, and a damaged record
+
+**What to do and see:**
+- [GM] put the node back to three free charges and close the GM window.
+- [Player] reload the Hub while no GM is connected, open the **Explore** tab.
+- You should see: the node's name with **Not available right now** and no Gather button (the Hub could not ask).
+- [GM] log back in and reopen the GM window; [Player] switch tabs and back.
+- You should see: the Gather buttons again.
+- [Player] leave the Hub open on the Gather buttons.
+- [GM] run the block that adds one broken scene record to the `explorationState` setting.
+- [Player] click **Gather** on the node.
+- You should see: **Not available right now**, nothing queued, and no word about a damaged record on the Player's screen.
+- [GM] run `await game.modules.get("pathfinder-progress").api.explore.repair()`.
+- You should see: `{ repaired: true, dropped: [...] }` naming the broken record, and the Gather buttons work again.
+
+## Step 18 [Player]: two characters, each with its own nodes
+
+**What to do and see:**
+- [GM] give the Test user Owner on Gate G30 Other as well and plant one spotted node for Gate G30 Other on the scene it stands on (the block the Pipeline agent provides).
+- [Player] open the Hub, press **Switch character** and pick Gate G30 Other, then the **Explore** tab.
+- You should see: Other's own node only, never the Hero's; **Checking with the GM…** while it asks, then Gather buttons with Other's own modifiers.
+- Switch back to Gate G30 Hero.
+- You should see: the Hero's node and its Gather buttons again.
+
+## Step 19 [GM]: CLEANUP (repeated again)
+
+**What to do and see:**
+- Run the CLEANUP block in the GM window again (it also removes the planted nodes, the queued gathers and the broken scene record). It is safe to run twice.
+- You should see: each Gate G30 thing named as removed, then **nothing to remove** on a rerun.
+
