@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { loadDefinitions } from "../scripts/data/validate.js";
 import * as research from "../scripts/research/store.js";
 import * as queue from "../scripts/queue/store.js";
+import * as work from "../scripts/queue/work.js";
+import { noRelay, relayAsPlayer } from "./gm-relay.js";
 import * as audit from "../scripts/audit/store.js";
 import { asPage, openDowntime, seedRecords } from "./helpers.js";
 
@@ -51,6 +53,7 @@ function install({ isGM = true, actors = [] } = {}) {
 }
 
 async function world({ days = 10 } = {}) {
+  noRelay(work);
   const actor = fakeActor("a1", "Aelwyn");
   const env = install({ actors: [actor] });
   await research.grantDays(actor, days);
@@ -87,6 +90,7 @@ test("submit refuses overbooking, strangers, unwired types and bad projects, cha
 
 test("a PLAYER can submit (even with no GM online) and the audit does not false-alarm; GM actions are refused to them", async () => {
   const { actor } = await world();
+  relayAsPlayer(queue, work);                                                  // a player's research submit is relayed to the GM client (Research hardening)
   globalThis.game.user.isGM = false;
   const action = await submitDagger(actor, 2);
   globalThis.game.user.isGM = true;

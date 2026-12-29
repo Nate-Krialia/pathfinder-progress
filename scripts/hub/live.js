@@ -8,13 +8,13 @@
 import { COMPENDIUM, HUB, MODULE_ID, QUEUE_KEYS, RESEARCH_KEYS, STATION_KEYS, WORKSHOP, DEFINITIONS_SYNC, DOWNTIME } from "../config.js";
 import * as events from "../events.js";
 
-/** Actor flags that change what the viewed character's Formulae tab shows. */
-export const WATCHED_ACTOR_FLAGS = [RESEARCH_KEYS.leadsFlag, RESEARCH_KEYS.formulasFlag, RESEARCH_KEYS.projectsFlag, RESEARCH_KEYS.daysFlag, QUEUE_KEYS.pendingFlag, COMPENDIUM.flag, STATION_KEYS.actorStationsFlag, STATION_KEYS.actorLocationFlag];
+/** Actor flags that change what the viewed character's tabs show ("knownNodes": what a search revealed, for the Explore tab). */
+export const WATCHED_ACTOR_FLAGS = [RESEARCH_KEYS.leadsFlag, RESEARCH_KEYS.formulasFlag, RESEARCH_KEYS.projectsFlag, RESEARCH_KEYS.daysFlag, QUEUE_KEYS.pendingFlag, COMPENDIUM.flag, STATION_KEYS.actorStationsFlag, STATION_KEYS.actorLocationFlag, "knownNodes"];
 /** Shared world settings that change it (downtime, party location, workshops, the shared Compendium, the definitions revision). */
 export const WATCHED_SETTINGS = [DOWNTIME.stateSetting, STATION_KEYS.partyLocationSetting, STATION_KEYS.stationStateSetting, WORKSHOP.partyStationsSetting, COMPENDIUM.sharedSetting, DEFINITIONS_SYNC.revisionSetting].map(key => `${MODULE_ID}.${key}`);
 
 /**
- * @param {object} event  { type: "actor"|"item"|"setting"|"definitions"|"ownership", actorId?, flagKeys?, isMaterial?, key? }
+ * @param {object} event  { type: "actor"|"item"|"setting"|"definitions"|"ownership"|"scene", actorId?, flagKeys?, isMaterial?, key? }
  * @param {string|null} viewedId  the character the window is showing
  */
 export function isRelevant(event, viewedId) {
@@ -23,6 +23,7 @@ export function isRelevant(event, viewedId) {
     case "item": return event.actorId === viewedId && event.isMaterial === true;
     case "setting": return WATCHED_SETTINGS.includes(event.key);
     case "definitions": return true;
+    case "scene": return true;          // the viewed scene changed (the Explore tab's Search button depends on it)
     case "ownership": return true;     // the switcher's list or the viewed character's access changed
     default: return false;
   }
@@ -55,5 +56,6 @@ export function installHubHooks({ viewed, redraw, hooks = globalThis.Hooks, dela
   hooks.on("updateSetting", setting);
   hooks.on("createSetting", setting);
   events.on("definitionsRefreshed", () => notify({ type: "definitions" }));
+  hooks.on("canvasReady", () => notify({ type: "scene" }));
   return notify;
 }

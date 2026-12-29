@@ -46,10 +46,6 @@ export function isMaterialItem(item) {
   return getMaterialFlags(item) !== null;
 }
 
-export function setMaterialFlags(item, { materialId, tier }) {
-  return item.setFlag(MODULE_ID, "material", { materialId, tier });
-}
-
 // Notes are real Items carrying a module flag: { noteId } (Stage 11c). A note points at a formula; with a research track it offers a lead.
 /** The note flags on an item, or null if it is not a note. */
 export function getNoteFlags(item) {
@@ -229,7 +225,8 @@ export function buildDescriptionHtml(description) {
     const extra = [b.persistent ? "persistent" : null, b.versus ? `vs ${b.versus}` : null].filter(Boolean).join(", ");
     items.push(`+${escapeHtml(b.dice)} ${escapeHtml(b.type)}${extra ? ` (${escapeHtml(extra)})` : ""}`);
   }
-  for (const a of description.abilities ?? []) items.push(`<strong>${escapeHtml(a.title)}:</strong> ${a.text}`);
+  // The title AND the text are definition text (GM-authored, plain): both are escaped. An ability with no title (a definition may have none) is its text alone, not "undefined: ...".
+  for (const a of description.abilities ?? []) items.push(`${a.title ? `<strong>${escapeHtml(a.title)}:</strong> ` : ""}${escapeHtml(a.text ?? "")}`);
   for (const r of description.resistances ?? []) items.push(`Resistance ${escapeHtml(r.type)} ${r.value}`);
   for (const c of description.conditions ?? []) items.push(escapeHtml(`${c.plain.charAt(0).toUpperCase()}${c.plain.slice(1)}`));   // plain words only: never a condition value, a save or a DC
   if (description.spellSlots) items.push(`Spell slots: +${description.spellSlots}`);

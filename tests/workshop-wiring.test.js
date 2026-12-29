@@ -546,3 +546,193 @@ test("LOCKS: an upgrade and a new party workshop landing at once do not drop eac
   assert.equal(env.values.partyStations.length, 2);
   assert.equal(env.values.partyStations.find(s => s.id === first).upgrades.craftDays, 1);
 });
+
+// Round 4 / 1b #5: a station undo puts back only its own entry, under the list's lock ------------------------------------------
+import { addPartyStation } from "../scripts/stations/store.js";
+
+test("STATION UNDO: undoing one public workshop's upgrade leaves another workshop's upgrade (the whole list used to be put back)", async () => {
+  await world({ downtime: 0 });
+  const undoForge = await applyStationUpgrade(api(), FORGE, { kind: "craftDays", from: 0, to: 1 });
+  await applyStationUpgrade(api(), "redhollow-forge", { kind: "craftDays", from: 0, to: 1 });
+  await undoForge();
+  const list = env.values.stationState;
+  assert.deepEqual(list.map(e => [e.stationId, e.upgrades?.craftDays]), [["redhollow-forge", 1]], "the forge's entry is gone, the other workshop's upgrade stays");
+});
+
+test("STATION UNDO: undoing a party workshop's upgrade leaves the other party workshop's upgrade", async () => {
+  const w = await builderWorld();
+  await api().queue.resolve(w.ann, (await build(w.annUser, w.ann)).id, { chat: false });
+  const first = clone(env.values.partyStations[0]);
+  const second = { ...first, id: "party-second", name: "Second Forge" };
+  await addPartyStation(second);
+  const undoFirst = await applyStationUpgrade(api(), first.id, { kind: "craftDays", from: 0, to: 1 });
+  await applyStationUpgrade(api(), second.id, { kind: "craftDays", from: 0, to: 1 });
+  await undoFirst();
+  const byId = Object.fromEntries(env.values.partyStations.map(r => [r.id, r]));
+  assert.equal(byId[first.id].upgrades?.craftDays ?? 0, 0, "the first workshop is back to what it was");
+  assert.equal(byId[second.id].upgrades?.craftDays, 1, "the second workshop keeps its upgrade");
+});
+
+test("STATION UNDO: undoing a new party workshop removes only that workshop", async () => {
+  const w = await builderWorld();
+  await api().queue.resolve(w.ann, (await build(w.annUser, w.ann)).id, { chat: false });
+  const first = clone(env.values.partyStations[0]);
+  const undoSecond = await addPartyStation({ ...first, id: "party-second", name: "Second Forge" });
+  await addPartyStation({ ...first, id: "party-third", name: "Third Forge" });
+  await undoSecond();
+  assert.deepEqual(env.values.partyStations.map(r => r.id).sort(), [first.id, "party-third"].sort());
+});
+
+test("STATION UNDO: undoing an owned workshop's upgrade leaves the same character's other workshop", async () => {
+  const w = await world({ downtime: 0 });
+  await as(w.gm, () => api().giveStation(w.ann, { name: "Kit One", category: "smithing", tier: 1, id: "kit-one" }));
+  await as(w.gm, () => api().giveStation(w.ann, { name: "Kit Two", category: "smithing", tier: 1, id: "kit-two" }));
+  const undoOne = await applyStationUpgrade(api(), "kit-one", { kind: "craftDays", from: 0, to: 1 });
+  await applyStationUpgrade(api(), "kit-two", { kind: "craftDays", from: 0, to: 1 });
+  await undoOne();
+  const records = Object.fromEntries((w.ann.getFlag(M, "stations") ?? []).map(r => [r.id, r]));
+  assert.equal(records["kit-one"].upgrades?.craftDays ?? 0, 0);
+  assert.equal(records["kit-two"].upgrades?.craftDays, 1);
+});
+
+// Round 4 / 1b #4: the build whisper escapes the names -------------------------------------------------------------------------------
+test("BUILD WHISPER: the builder's name is escaped (a name like <b>x</b> reads as text)", async () => {
+  const w = await builderWorld();
+  w.ann.name = "Ann<b>x</b>";
+  const queued = await build(w.annUser, w.ann);
+  env.chat.length = 0;
+  await api().queue.resolve(w.ann, queued.id, { chat: true });
+  const content = env.chat.map(m => m.content).join(" ");
+  assert.match(content, /built/, "the build whisper was sent");
+  assert.doesNotMatch(content, /<b>/);
+  assert.match(content, /Ann&lt;b&gt;x&lt;\/b&gt;/);
+});
+
+test("SET STATE (stage 1c #1): giving a public station an owner keeps its earned upgrades and tier; null clears; access [] empties", async () => {
+  const w = await forgeWorld();
+  await applyStationUpgrade(api(), FORGE, { kind: "craftDays", from: 0, to: 1 });
+  await applyStationUpgrade(api(), FORGE, { kind: "craftDays", from: 1, to: 2 });
+  await applyStationUpgrade(api(), FORGE, { kind: "hearth", from: 0, to: 1 });
+  await applyStationUpgrade(api(), FORGE, { kind: "tier", from: 2, to: 3 });
+  const upgrades = { ...env.values.stationState.find(e => e.stationId === FORGE).upgrades };
+  assert.deepEqual(upgrades, { craftDays: 2, hearths: 1 }, "two craft-day cuts and a hearth are saved");
+  const entry = await as(w.gm, () => api().setStationState(FORGE, { owner: w.bob.id }));
+  assert.deepEqual(entry.upgrades, upgrades, "returned entry keeps the upgrades");
+  const saved = env.values.stationState.find(e => e.stationId === FORGE);
+  assert.deepEqual([saved.owner, saved.tier, saved.upgrades], [w.bob.id, 3, upgrades], "owner set; tier override and upgrades survive");
+  assert.equal(env.values.stationState.filter(e => e.stationId === FORGE).length, 1, "still one entry");
+  await as(w.gm, () => api().setStationState(FORGE, { access: [w.ann.id] }));
+  assert.deepEqual(env.values.stationState.find(e => e.stationId === FORGE).access, [w.ann.id]);
+  await as(w.gm, () => api().setStationState(FORGE, { owner: null }));
+  assert.equal("owner" in env.values.stationState.find(e => e.stationId === FORGE), false, "null clears the owner");
+  await as(w.gm, () => api().setStationState(FORGE, { access: [] , tier: null, upgrades: null }));
+  const cleared = env.values.stationState.find(e => e.stationId === FORGE);
+  assert.deepEqual(cleared, { stationId: FORGE, access: [] }, "explicit nulls clear the tier override and the upgrades");
+  await assert.rejects(as(w.gm, () => api().setStationState(FORGE, { owner: "nobody" })), /is not an actor in this world/);
+  assert.deepEqual(env.values.stationState.find(e => e.stationId === FORGE), cleared, "a refusal changes nothing");
+});
+
+// Stage 1c #10: an actor's owned stations are one list in one flag; every change takes the HOLDER's list lock ---------------------------------------------
+const slowActorWrites = (actor, ms) => {
+  const real = actor.update.bind(actor), realSet = actor.setFlag.bind(actor);
+  actor.update = async (...args) => { await new Promise(r => setTimeout(r, ms)); return real(...args); };
+  actor.setFlag = async (...args) => { await new Promise(r => setTimeout(r, ms)); return realSet(...args); };
+  return () => { actor.update = real; actor.setFlag = realSet; };
+};
+const ownedOfAnn = w => Object.fromEntries((w.ann.getFlag(M, "stations") ?? []).map(r => [r.id, r]));
+
+test("HOLDER LOCK: two upgrades on two workshops of ONE owner, resolved at the same moment, both survive", async () => {
+  const w = await world({ downtime: 0 });
+  await as(w.gm, () => api().giveStation(w.ann, { name: "Kit One", category: "smithing", tier: 1, id: "kit-one" }));
+  await as(w.gm, () => api().giveStation(w.ann, { name: "Kit Two", category: "smithing", tier: 1, id: "kit-two" }));
+  const restore = slowActorWrites(w.ann, 25);
+  try {
+    await Promise.all([applyStationUpgrade(api(), "kit-one", { kind: "craftDays", from: 0, to: 1 }), applyStationUpgrade(api(), "kit-two", { kind: "craftDays", from: 0, to: 1 })]);
+  } finally { restore(); }
+  const records = ownedOfAnn(w);
+  assert.deepEqual([records["kit-one"].upgrades?.craftDays, records["kit-two"].upgrades?.craftDays], [1, 1], "each upgrade is there");
+});
+
+test("HOLDER LOCK: a GM giveStation that overlaps an upgrade of the same owner's other workshop keeps both; an undo of one still leaves the other", async () => {
+  const w = await world({ downtime: 0 });
+  await as(w.gm, () => api().giveStation(w.ann, { name: "Kit One", category: "smithing", tier: 1, id: "kit-one" }));
+  const restore = slowActorWrites(w.ann, 25);
+  let undo;
+  try {
+    [undo] = await Promise.all([applyStationUpgrade(api(), "kit-one", { kind: "craftDays", from: 0, to: 1 }), as(w.gm, () => api().giveStation(w.ann, { name: "Kit Two", category: "smithing", tier: 1, id: "kit-two" }))]);
+  } finally { restore(); }
+  assert.deepEqual(Object.keys(ownedOfAnn(w)).sort(), ["kit-one", "kit-two"]);
+  assert.equal(ownedOfAnn(w)["kit-one"].upgrades?.craftDays, 1);
+  await undo();
+  assert.equal(ownedOfAnn(w)["kit-one"].upgrades?.craftDays ?? 0, 0);
+  assert.deepEqual(Object.keys(ownedOfAnn(w)).sort(), ["kit-one", "kit-two"]);
+});
+
+test("HOLDER LOCK: transfers the opposite way round, an overlapping remove, and an upgrade on a holder who is also the resolver do not deadlock or lose a workshop", async () => {
+  const w = await world({ downtime: 0 });
+  await as(w.gm, () => api().giveStation(w.ann, { name: "Kit One", category: "smithing", tier: 1, id: "kit-one" }));
+  await as(w.gm, () => api().giveStation(w.bob, { name: "Kit Two", category: "smithing", tier: 1, id: "kit-two" }));
+  await as(w.gm, () => api().giveStation(w.ann, { name: "Kit Three", category: "smithing", tier: 1, id: "kit-three" }));
+  const restoreAnn = slowActorWrites(w.ann, 15), restoreBob = slowActorWrites(w.bob, 15);
+  try {
+    await as(w.gm, () => Promise.all([api().transferStation("kit-one", w.bob), api().transferStation("kit-two", w.ann), api().removeStation(w.ann, "kit-three")]));
+  } finally { restoreAnn(); restoreBob(); }
+  assert.deepEqual(Object.keys(ownedOfAnn(w)).sort(), ["kit-two"]);
+  assert.deepEqual((w.bob.getFlag(M, "stations") ?? []).map(r => r.id).sort(), ["kit-one"]);
+  // the queue resolves an upgrade inside the researcher's ACTOR lock; the holder is the same actor and the lock key is a different one, so this does not wait on itself
+  const { withLock, actorKey } = await import("../scripts/queue/lock.js");
+  await withLock(actorKey(w.ann), () => applyStationUpgrade(api(), "kit-two", { kind: "craftDays", from: 0, to: 1 }));
+  assert.equal(ownedOfAnn(w)["kit-two"].upgrades?.craftDays, 1);
+});
+
+// Stage 1c #6: a transfer writes the new holder first and takes back only its own copy if the second write fails ----------------------------------------
+test("TRANSFER ORDER: the target is written first; a failure of the second write leaves the station with its old holder and nothing in neither list", async () => {
+  const w = await world({ downtime: 0 });
+  await as(w.gm, () => api().giveStation(w.ann, { name: "Kit One", category: "smithing", tier: 1, id: "kit-one" }));
+  await as(w.gm, () => api().giveStation(w.bob, { name: "Bob Kit", category: "smithing", tier: 1, id: "bob-kit" }));
+  const order = [];
+  const realFrom = w.ann.setFlag.bind(w.ann), realTo = w.bob.setFlag.bind(w.bob);
+  w.bob.setFlag = (...args) => { order.push("target"); return realTo(...args); };
+  w.ann.setFlag = (...args) => { order.push("source"); return realFrom(...args); };
+  await as(w.gm, () => api().transferStation("kit-one", w.bob));
+  assert.deepEqual(order, ["target", "source"], "the new holder is written before the old one is cleared");
+  assert.deepEqual((w.bob.getFlag(M, "stations") ?? []).map(r => r.id).sort(), ["bob-kit", "kit-one"]);
+  assert.deepEqual(w.ann.getFlag(M, "stations") ?? [], []);
+  // now back the other way, with the SECOND write failing
+  w.bob.setFlag = realTo; w.ann.setFlag = realFrom;
+  const bobBefore = structuredClone(w.bob.getFlag(M, "stations"));
+  const failing = w.bob.setFlag.bind(w.bob);
+  w.bob.setFlag = async (...args) => { throw new Error("injected: the source write failed"); };
+  w.ann.setFlag = realFrom;
+  // kit-one is on bob; move it to ann: the target (ann) is written, then bob's clear fails and ann's copy is taken back
+  await assert.rejects(as(w.gm, () => api().transferStation("kit-one", w.ann)), /injected: the source write failed/);
+  w.bob.setFlag = failing;
+  assert.deepEqual(w.bob.getFlag(M, "stations"), bobBefore, "the old holder still has it");
+  assert.deepEqual(w.ann.getFlag(M, "stations") ?? [], [], "the new holder's copy was taken back");
+  // a failure of the FIRST write changes nothing at all
+  w.ann.setFlag = async () => { throw new Error("injected: the target write failed"); };
+  await assert.rejects(as(w.gm, () => api().transferStation("kit-one", w.ann)), /injected: the target write failed/);
+  w.ann.setFlag = realFrom;
+  assert.deepEqual(w.bob.getFlag(M, "stations"), bobBefore);
+  assert.deepEqual(w.ann.getFlag(M, "stations") ?? [], []);
+});
+
+// Stage 1c #15: a damaged stations flag on one character does not block everyone else's workshops ---------------------------------------------------------
+test("DAMAGED STATIONS FLAG: it is skipped when looking for a holder (an upgrade and a transfer of another character's workshop still work), reported once, and left as it was", async () => {
+  const w = await world({ downtime: 0 });
+  const cy = makeActor("Cy", { owners: [] });
+  game.actors.push(cy);                                                           // last in the list, so the search passes Bob (damaged) before it reaches Cy
+  await as(w.gm, () => api().giveStation(cy, { name: "Kit One", category: "smithing", tier: 1, id: "kit-one" }));
+  await w.bob.update({ [`flags.${M}.stations`]: "this is not a list" });
+  const warnings = [], realWarn = ui.notifications.warn, realError = console.error;
+  ui.notifications.warn = text => warnings.push(text); console.error = () => {};
+  try {
+    await applyStationUpgrade(api(), "kit-one", { kind: "craftDays", from: 0, to: 1 });
+    await applyStationUpgrade(api(), "kit-one", { kind: "craftDays", from: 1, to: 2 });
+    assert.equal(cy.getFlag(M, "stations")[0].upgrades.craftDays, 2, "Cy's workshop was upgraded although Bob's flag is damaged");
+    await as(w.gm, () => api().transferStation("kit-one", w.ann));
+    assert.deepEqual((w.ann.getFlag(M, "stations") ?? []).map(r => r.id), ["kit-one"], "and moved to a third character");
+  } finally { ui.notifications.warn = realWarn; console.error = realError; }
+  assert.equal(w.bob.getFlag(M, "stations"), "this is not a list", "the damaged flag was not touched");
+  assert.equal(warnings.filter(t => /Bob's workshops are damaged/.test(t)).length, 1, "the GM was told once, not once per search");
+});

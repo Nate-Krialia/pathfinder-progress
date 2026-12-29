@@ -390,7 +390,7 @@ await (async () => {
 
 ## Step 16 [Player]: each action says what it was trying to do
 
-**What to do** (the GM window stays closed): open the **Compendium** tab, **Materials**, **Gate Plain** and press **Share with the party**: the line is "**Couldn't share this: The GM isn't connected right now, so this can't be done yet.**" Then open the **Research** tab and press **Start researching** on **Gate Plain** (it is a lead since Step 12 gave it a track): "**Couldn't start researching: The GM isn't connected right now, so this can't be done yet.**" Then click **Study: Gate Letter** (started in Step 15), press **Put the study aside** and **Confirm**: "**Couldn't put this aside: ...**" (the same reason). Finally, on that study, pick Crafting and press **Queue 1 check**: this one WORKS ("1 check queued ..."), because a player writes their own research queue; the GM will resolve it later. Nothing says "Couldn't queue the craft" except a real craft.
+**What to do** (the GM window stays closed): open the **Compendium** tab, **Materials**, **Gate Plain** and press **Share with the party**: the line is "**Couldn't share this: The GM isn't connected right now, so this can't be done yet.**" Then open the **Research** tab and press **Start researching** on **Gate Plain** (it is a lead since Step 12 gave it a track): "**Couldn't start researching: The GM isn't connected right now, so this can't be done yet.**" Then click **Study: Gate Letter** (started in Step 15), press **Put the study aside** and **Confirm**: "**Couldn't put this aside: ...**" (the same reason). Finally, on that study, pick Crafting and press **Queue 1 check**: "**Couldn't queue the research: The GM isn't connected right now, so this can't be done yet.**" and nothing is queued (since the Research hardening round a research check is queued on the GM's client under the character's lock, like a craft; before it, a player wrote their own queue and this step said it worked). Nothing says "Couldn't queue the craft" except a real craft.
 
 ```js
 await (async () => {
@@ -399,7 +399,7 @@ await (async () => {
   p.check("share", p.said(new RegExp(`^Couldn't share this: ${reason.replace(/[.']/g, "\\$&")}$`)), p.lines());
   p.check("start researching", p.said(new RegExp(`^Couldn't start researching: ${reason.replace(/[.']/g, "\\$&")}$`)), p.lines());
   p.check("put aside", p.said(new RegExp(`^Couldn't put this aside: ${reason.replace(/[.']/g, "\\$&")}$`)), p.lines());
-  p.check("a research check was queued without the GM", p.said(/^1 check queued on /), p.lines());
+  p.check("a research check cannot be queued without the GM", p.said(new RegExp(`^Couldn't queue the research: ${reason.replace(/[.']/g, "\\$&")}$`)), p.lines());
   p.check("none of them says it was trying to queue a craft", !p.said(/Couldn't queue the craft/), p.lines());
   return p.done();
 })();

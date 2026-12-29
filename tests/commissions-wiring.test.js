@@ -10,6 +10,8 @@ import * as adapter from "../scripts/adapter/pf2e.js";
 import * as commissions from "../scripts/commissions/store.js";
 import * as research from "../scripts/research/store.js";
 import * as queue from "../scripts/queue/store.js";
+import * as work from "../scripts/queue/work.js";
+import { noRelay, relayAsPlayer } from "./gm-relay.js";
 import * as audit from "../scripts/audit/store.js";
 import { previewCraft } from "../scripts/crafting/craft.js";
 import { asPage, openDowntime, seedRecords, UUID, UUID_2 } from "./helpers.js";
@@ -120,6 +122,7 @@ function snapshot(actors) {
  * The crafter reaches the Oakhaven Forge (tier 2, fee 5 gp).
  */
 async function world({ patronCopper = 2000, crafterCopper = 300 } = {}) {
+  noRelay(work);
   const patron = fakeActor("pat", "Aelwyn", { copper: patronCopper });
   const crafter = fakeActor("cra", "Borin", { copper: crafterCopper });
   install([patron, crafter]);
@@ -184,6 +187,7 @@ test("refusals as a player: no formula, wrong status, the wrong character, and G
   const { patron, crafter } = await world();
   const stranger = fakeActor("zed", "Zed");
   globalThis.game.actors.push(stranger);
+  relayAsPlayer(queue, work);                                                  // a player's research submit is relayed to the GM client (Research hardening)
   globalThis.game.user.isGM = false;
   await assert.rejects(queue.submit(stranger, "commission", { step: "request", crafter: "Borin", recipe: DAGGER, selection: SEL, payout: 5 }, 0), /you do not own the formula/);
   await assert.rejects(queue.submit(patron, "commission", { step: "request", crafter: "Nobody", recipe: DAGGER, selection: SEL, payout: 5 }, 0), /cannot find the crafter "Nobody"/);
@@ -665,4 +669,135 @@ test("commission steps cannot be 'edited' for days, and show no day box in the r
   const html = renderReview({ rows: queue.list() });
   assert.match(html, /no days/);
   assert.doesNotMatch(html, /data-action="edit-days"/);
+});
+
+// Round 4 / stage 1 #9 and 1b #7: one lock per commission, one lock for the list -------------------------------------------------
+const waitMs = ms => new Promise(r => setTimeout(r, ms));
+/** A settings write that takes a moment, for one key, as a real round trip does. */
+const slowSettings = (key, ms) => {
+  const real = globalThis.game.settings.set;
+  globalThis.game.settings.set = async (scope, k, v) => { if (k === key) await waitMs(ms); return real(scope, k, v); };
+  return () => { globalThis.game.settings.set = real; };
+};
+
+test("COMMISSION LOCK: a cancel that lands while a craft is rolling cannot be overwritten (the craft used to deliver, and move gold and the item, over it)", async () => {
+  const { patron, crafter } = await world();
+  const id = await acceptedPlayerJob(patron, crafter);
+  let release;
+  crafter.rolls.push(new Promise(r => { release = () => r(roll(2, 30, 15)); }));      // the craft check waits here
+  const craft = commissions.craftForCommission(api, id, { chat: false }).then(() => "crafted", error => error);
+  await waitMs(10);
+  const cancel = commissions.cancelStep(id).then(() => "cancelled", error => error);
+  await waitMs(30);
+  release();
+  const [craftResult, cancelResult] = [await craft, await cancel];
+  const c = commissions.getCommission(id);
+  if (cancelResult === "cancelled") {
+    assert.equal(c.status, "cancelled", "a cancel that succeeded stays");
+    assert.deepEqual([gp(patron), gp(crafter)], [20, 3], "and then no gold moved");
+    assert.equal(patron.items.filter(i => i.type === "weapon").length, 0);
+  } else {
+    assert.match(cancelResult.message, /delivered/, "or the cancel is refused because the craft got there first");
+    assert.equal(craftResult, "crafted");
+    assert.equal(c.status, "delivered");
+    assert.deepEqual([gp(patron), gp(crafter)], [3, 15], "and the gold moved exactly once");
+  }
+  assert.deepEqual(audit.scan(), []);
+});
+
+test("COMMISSION LOCK: a cancel that comes first stops a craft that has not started (the craft re-reads the commission under the lock)", async () => {
+  const { patron, crafter } = await world();
+  const id = await acceptedPlayerJob(patron, crafter);
+  const restore = slowSettings("commissions", 15);
+  try {
+    const cancel = commissions.cancelStep(id);
+    const craft = commissions.craftForCommission(api, id, { degree: "success", chat: false }).catch(error => error);
+    await cancel;
+    const refused = await craft;
+    assert.match(refused.message, /is cancelled/);
+  } finally { restore(); }
+  assert.deepEqual([gp(patron), gp(crafter), commissions.getCommission(id).status], [20, 3, "cancelled"]);
+});
+
+test("COMMISSION LOCK: two commissions issued at once are BOTH in the list (each used to read the same list and the second write erased the first)", async () => {
+  const { crafter } = await world();
+  const restore = slowSettings("commissions", 20);
+  try {
+    await Promise.all([1, 2, 3].map(n => commissions.issue(api, { patron: `Patron ${n}`, crafter, recipe: DAGGER, selection: SEL })));
+  } finally { restore(); }
+  assert.deepEqual(commissions.readCommissions().map(c => c.patron.name).sort(), ["Patron 1", "Patron 2", "Patron 3"]);
+});
+
+test("COMMISSION LOCK: two requests resolved at once make two commissions, and the same request resolved twice makes one", async () => {
+  const { patron, crafter } = await world();
+  const params = { step: "request", crafter: crafter.id, recipe: DAGGER, access: "loan", selection: SEL, payout: 12 };
+  const restore = slowSettings("commissions", 20);
+  let made;
+  try {
+    made = await Promise.all([
+      commissions.createFromRequest(api, patron, { id: "act1", params }), commissions.createFromRequest(api, patron, { id: "act2", params }),
+      commissions.createFromRequest(api, patron, { id: "act1", params })
+    ]);
+  } finally { restore(); }
+  assert.deepEqual(commissions.readCommissions().map(c => c.id).sort(), ["c-act1", "c-act2"]);
+  assert.equal(made[0].id, made[2].id);
+});
+
+test("COMMISSION LOCK: a failed accept puts back ONLY its own commission; another commission accepted meanwhile stays accepted", async () => {
+  const { crafter } = await world();
+  const cedric = fakeActor("ced", "Cedric", { copper: 300 });
+  globalThis.game.actors.push(cedric);
+  const a = (await commissions.issue(api, { patron: "Patron A", crafter, recipe: DAGGER, selection: SEL })).commission;
+  const b = (await commissions.issue(api, { patron: "Patron B", crafter: cedric, recipe: DAGGER, selection: SEL })).commission;
+  crafter.update = async () => { await waitMs(40); throw new Error("the crafter update failed"); };
+  const failing = commissions.acceptStep(api, a.id).catch(error => error);
+  await waitMs(5);
+  await commissions.acceptStep(api, b.id);
+  assert.match((await failing).message, /the crafter update failed/);
+  assert.equal(status(a.id), "requested", "the failed one is back to what it was");
+  assert.equal(status(b.id), "accepted", "the other one that landed meanwhile stays");
+});
+
+// Round 4 / 1b #4: the commission card escapes each name once -----------------------------------------------------------------------
+test("COMMISSION CARD: names are escaped ONCE in the chat (the crafter used to be escaped by the caller and would be escaped again by the summary)", async () => {
+  const { patron, crafter } = await world();
+  crafter.name = "Bor<i>&</i>in";
+  patron.name = "Ael<b>wyn</b>";
+  const id = await acceptedPlayerJob(patron, crafter);
+  await commissions.craftForCommission(api, id, { degree: "success" });
+  const card = env.chat.at(-1).content;
+  assert.doesNotMatch(card, /<i>|<b>/, "no markup from a name");
+  assert.match(card, /Bor&lt;i&gt;&amp;&lt;\/i&gt;in/);
+  assert.match(card, /Fee paid by Ael&lt;b&gt;wyn&lt;\/b&gt;/);
+  assert.doesNotMatch(card, /&amp;amp;|&amp;lt;/, "never twice");
+});
+
+// Round 5 / stage 1 #11: the learn roll's progress is whispered, never public ---------------------------------------------------------
+test("LEARN ROLL CHAT: the public card has no progress or threshold; the line is whispered to the crafter's owner and the GM only", async () => {
+  const { crafter } = await world();
+  for (const actor of globalThis.game.actors) actor.testUserPermission = (user, level) => actor === crafter && user.id === "u-owner" && level === "OWNER";
+  globalThis.game.users = [{ id: "u-owner", isGM: false }, { id: "u-other", isGM: false }, { id: "gm1", isGM: true }];
+  globalThis.ChatMessage.getWhisperRecipients = () => [{ id: "gm1" }];
+  const id = await npcJob(crafter);
+  env.chat.length = 0;
+  await commissions.craftForCommission(api, id, { degree: "success", learnDegree: "success" });
+  const publicCards = env.chat.filter(m => !m.whisper?.length), whispers = env.chat.filter(m => m.whisper?.length);
+  assert.equal(publicCards.length, 1, "one public card");
+  assert.doesNotMatch(publicCards[0].content, /progress|threshold|\d+\/\d+|Learn roll/i, publicCards[0].content);
+  assert.match(publicCards[0].content, /Fee waived|Fee paid|payout/, "the card still says fee and payout");
+  assert.equal(whispers.length, 1, "one whisper");
+  assert.deepEqual([...whispers[0].whisper].sort(), ["gm1", "u-owner"], "the crafter's owner and the GM, nobody else");
+  assert.match(whispers[0].content, /Learn roll for <strong>Borin<\/strong>: progress \d+\/\d+/);
+});
+
+test("LEARN ROLL CHAT: with no learn roll there is no whisper at all", async () => {
+  const { crafter } = await world();
+  for (const actor of globalThis.game.actors) actor.testUserPermission = () => false;
+  globalThis.game.users = [{ id: "gm1", isGM: true }];
+  globalThis.ChatMessage.getWhisperRecipients = () => [{ id: "gm1" }];
+  const id = await npcJob(crafter);
+  await commissions.craftForCommission(api, id, { degree: "success", learnDegree: "success", chat: false });   // the one learn attempt is used here
+  env.chat.length = 0;
+  await commissions.craftForCommission(api, id, { degree: "failure" }).catch(() => {});
+  assert.deepEqual(env.chat.filter(m => m.whisper?.length), [], "no learn roll the second time, so nothing whispered");
 });

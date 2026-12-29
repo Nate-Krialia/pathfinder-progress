@@ -10,10 +10,11 @@ import { loadDefinitions } from "../scripts/data/validate.js";
 import * as exploration from "../scripts/exploration/store.js";
 import * as gathering from "../scripts/gathering/store.js";
 import * as queue from "../scripts/queue/store.js";
+import * as work from "../scripts/queue/work.js";
 import * as audit from "../scripts/audit/store.js";
 import * as research from "../scripts/research/store.js";
 import * as gmLog from "../scripts/gm-log.js";
-import { _resetSocketForTests, ensureSocket, installSocketHooks, socketStatus } from "../scripts/socket.js";
+import { _resetSocketForTests, ensureSocket, installSocketHooks, searchRelayed, socketStatus } from "../scripts/socket.js";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { asPage, chatLeaks, openDowntime, seedRecords } from "./helpers.js";
@@ -356,8 +357,16 @@ test("simulateExplore (GM): trips of several days scale the node count but not t
 
 // Submitting ------------------------------------------------------------------------------------------------------------
 test("a PLAYER queues days of exploring with force combat; the days are reserved and the audit stays clean", async () => {
-  const { bb } = await world({ anchors: 4 });
+  const { bb, scene } = await world({ anchors: 4 });
+  await standOn(scene, bb);
   globalThis.game.user.isGM = false;
+  globalThis.game.user.id = "u-player";
+  // A player's explore submit is relayed to the GM client (Explore hardening, finding 1): this relay runs the GM-side handler as the GM client, with the sender socketlib would report.
+  work.setSocket({ async executeAsGM(name, payload) {
+    assert.equal(name, "queueSubmit");
+    const wasGM = globalThis.game.user.isGM; globalThis.game.user.isGM = true;
+    try { return await queue.runSubmit({ ...payload, userId: "u-player" }, { socketdata: { userId: "u-player" } }).catch(error => ({ __relay: "refused", message: error.message })); } finally { globalThis.game.user.isGM = wasGM; }
+  } });
   const action = await submitExplore(bb, 3, { forceCombat: true });
   assert.deepEqual([action.daysReserved, action.params.forceCombat, action.params.region], [3, true, "oak-wood"]);
   assert.equal(bb.getFlag(M, "downtimeDays"), 3);
@@ -365,6 +374,7 @@ test("a PLAYER queues days of exploring with force combat; the days are reserved
   await assert.rejects(submitExplore(bb, 11), /at most 10 days/);
   await assert.rejects(submitExplore(bb, 2, { forceCombat: "maybe" }), /true or false/);
   globalThis.game.user.isGM = true;
+  work.setSocket(null);
   assert.deepEqual(audit.scan(), []);
   assert.equal(bb.getFlag(M, "downtimeDays"), 3);
 });
@@ -1050,4 +1060,177 @@ test("MANIFEST: any source file that uses socketlib forces both the requirement 
   const m = manifest();
   assert.strictEqual(m.socket, true, `${users.join(", ")} use socketlib, so module.json needs "socket": true`);
   assert.ok(m.relationships.requires.some(r => r.id === "socketlib"));
+});
+
+// The relayed search takes WHO is searching from the socket sender, never from the payload ---------------------------------
+async function relayedSearchWorld() {
+  const { bb, scene } = await world({ anchors: 0 });
+  await standOn(scene, bb);
+  await hiddenNode(scene, { dc: 10 });
+  globalThis.game.user.isGM = true;            // the handler runs on the GM client
+  globalThis.game.user.id = "gm1";
+  bb.perceptionRolls.push(roll(2, 18, 12));
+  return { bb, scene };
+}
+const payloadFor = (bb, scene, userId) => ({ actorId: bb.id, sceneId: scene.id, userId });
+const fromSocket = userId => ({ socketdata: { userId } });
+
+test("RELAYED SEARCH: a Player who sends the GM's id in the payload is still the Player (the socket sender): not their character, so refused, and nothing is used up or rolled", async () => {
+  const { bb, scene } = await relayedSearchWorld();
+  const result = await searchRelayed(payloadFor(bb, scene, "gm1"), fromSocket("u-other"));      // u-other does not own bb; the payload claims to be the GM
+  assert.match(result.message, /only search with a character you own/);
+  assert.deepEqual(result.spotted, []);
+  assert.deepEqual(state(scene).searches ?? {}, {}, "bb's one search was not burned");
+  assert.equal(bb.perceptionRolls.length, 1, "no Perception roll was made");
+});
+
+test("RELAYED SEARCH: the owner's own search works whatever userId the payload carries; a GM sender may search with any character; the registered handler does the same and never throws", async () => {
+  const lib = fakeSocketlib();
+  globalThis.socketlib = lib;
+  _resetSocketForTests();
+  const hooks = fakeHooks();
+  installSocketHooks(hooks);
+  hooks.fire("socketlib.ready");
+  const handler = lib.functions.get("search");
+  assert.ok(handler, "the handler is registered");
+  {
+    const { bb, scene } = await relayedSearchWorld();
+    const owner = await handler.call(fromSocket("u-player"), payloadFor(bb, scene, "u-other"));      // a wrong userId in the payload changes nothing
+    assert.equal(owner.message, "You search the area. You spot: Herb Patch.");
+  }
+  {
+    const { bb, scene } = await relayedSearchWorld();
+    const gm = await handler.call(fromSocket("gm1"), payloadFor(bb, scene, "u-other"));
+    assert.equal(gm.message, "You search the area. You spot: Herb Patch.", "a GM sender may search with any character");
+  }
+  {
+    const { bb, scene } = await relayedSearchWorld();
+    const refused = await handler.call(fromSocket("u-other"), payloadFor(bb, scene, "gm1"));
+    assert.match(refused.message, /only search with a character you own/, "through the registered handler too");
+    assert.deepEqual(state(scene).searches ?? {}, {});
+  }
+  globalThis.socketlib = undefined;
+});
+
+test("RELAYED SEARCH: with no socket sender only a call made on this GM client itself is accepted (its own id); any other payload id is refused", async () => {
+  const { bb, scene } = await relayedSearchWorld();
+  await assert.rejects(async () => searchRelayed(payloadFor(bb, scene, "u-player"), undefined), /did not say who is asking/);
+  assert.equal(bb.perceptionRolls.length, 1);
+  const own = await searchRelayed(payloadFor(bb, scene, "gm1"), undefined);
+  assert.equal(own.message, "You search the area. You spot: Herb Patch.");
+});
+
+// Round 4 / stage 1 #18: the scene state is changed under one lock ------------------------------------------------------------
+const waitMs = ms => new Promise(r => setTimeout(r, ms));
+/** A settings write that takes a moment, for one key, as a real round trip does. */
+const slowSettings = (key, ms) => {
+  const real = globalThis.game.settings.set;
+  globalThis.game.settings.set = async (scope, k, v) => { if (k === key) await waitMs(ms); return real(scope, k, v); };
+  return () => { globalThis.game.settings.set = real; };
+};
+const another = async (scene, id, name) => {
+  const actor = fakeActor(id, name);
+  globalThis.game.actors.push(actor);
+  await standOn(scene, actor);
+  return actor;
+};
+
+test("STATE LOCK: two characters searching at once BOTH use up their attempt (the second write used to erase the first)", async () => {
+  const { bb, scene } = await world({ anchors: 0 });
+  await standOn(scene, bb);
+  const second = await another(scene, "a2", "Cormorant");
+  bb.perceptionRolls.push(roll(2, 3, 1)); second.perceptionRolls.push(roll(2, 3, 1));
+  const restore = slowSettings("explorationState", 20);
+  try { await Promise.all([search(bb, scene), search(second, scene)]); } finally { restore(); }
+  assert.deepEqual(Object.keys(state(scene).searches).sort(), ["a1", "a2"]);
+});
+
+test("STATE LOCK: one character searching twice at once makes ONE attempt (check and claim are one step)", async () => {
+  const { bb, scene } = await world({ anchors: 0 });
+  await standOn(scene, bb);
+  bb.perceptionRolls.push(roll(2, 3, 1), roll(2, 30, 20));
+  const restore = slowSettings("explorationState", 20);
+  let results;
+  try { results = await Promise.all([search(bb, scene), search(bb, scene)]); } finally { restore(); }
+  assert.equal(bb.perceptionRolls.length, 1, "only one Perception roll was made");
+  assert.ok(results.some(r => /already searched|already/i.test(r.message)), JSON.stringify(results));
+});
+
+test("STATE LOCK: a node that could not be deleted takes back only its own depleted record (a search recorded meanwhile stays)", async () => {
+  const { bb, scene } = await world({ anchors: 0 });
+  await standOn(scene, bb);
+  const herb = await hiddenNode(scene, { nodeType: "herb", dc: 40 });
+  bb.perceptionRolls.push(roll(2, 3, 1));
+  scene.deleteEmbeddedDocuments = async () => { await waitMs(40); throw new Error("the token could not be deleted"); };
+  const retiring = exploration.retireNode(scene, herb);
+  await waitMs(5);
+  await search(bb, scene);
+  assert.equal(await retiring, false);
+  assert.deepEqual(Object.keys(state(scene).searches), ["a1"], "the search recorded meanwhile is kept");
+  assert.deepEqual(state(scene).depleted, [], "and the node's own record is gone");
+});
+
+// Round 4 / 1b #9: the expedition's state undo takes back only what the expedition changed -----------------------------------------
+async function preparedRun(bb, scene) {
+  await submitExplore(bb, 2, { forceCombat: true });
+  const run = await exploration.planRun(api, bb, pending(bb)[0], { degree: "success" });
+  const undo = await exploration.applyPlan(api, bb, run);
+  return { run, undo };
+}
+
+test("EXPEDITION UNDO: a search and its reveals recorded while the expedition ran are still there after the undo; the encounter and the expedition's own row are gone", async () => {
+  const { bb, scene } = await world({ anchors: 12 });
+  await standOn(scene, bb);
+  const { undo } = await preparedRun(bb, scene);
+  assert.equal(state(scene).prepared.length, 1);
+  bb.perceptionRolls.push(roll(3, 60, 20));                 // beats every hidden node the expedition placed
+  const found = await search(bb, scene);
+  assert.ok(found.spotted.length > 0, "the search found something");
+  await undo();
+  assert.deepEqual(Object.keys(state(scene).searches), ["a1"], "the attempt is still used");
+  assert.equal(state(scene).revealed.length, found.spotted.length, "the reveals are still recorded");
+  assert.equal(state(scene).prepared.length, 0, "the expedition's own row is gone");
+  assert.equal(state(scene).encounter, null, "and its encounter");
+});
+
+test("EXPEDITION UNDO: the row an append pushed out of the capped list comes back, and a later expedition's row stays", async () => {
+  const { bb, scene } = await world({ anchors: 40, days: 10 });
+  const old = Array.from({ length: 10 }, (_, n) => ({ at: 1000 + n, actorName: "Old", region: "oak-wood", days: 1, placed: 0, encounter: false }));
+  await globalThis.game.settings.set(M, "explorationState", { [scene.id]: { encounter: null, prepared: old, searches: {}, revealed: [], depleted: [] } });
+  const first = await preparedRun(bb, scene);
+  assert.equal(state(scene).prepared.length, 10);
+  assert.equal(state(scene).prepared[0].at, 1001, "the oldest row was pushed out");
+  const firstAt = state(scene).prepared.at(-1).at;
+  await new Promise(r => setTimeout(r, 3));
+  await preparedRun(bb, scene);                             // a later expedition on the same scene
+  const secondAt = state(scene).prepared.at(-1).at;
+  assert.notEqual(secondAt, firstAt);
+  await first.undo();
+  const rows = state(scene).prepared;
+  assert.ok(rows.some(r => r.at === secondAt), "the later expedition's row stays");
+  assert.ok(rows.some(r => r.at === 1000), "the row the first expedition pushed out is back");
+  assert.ok(!rows.some(r => r.at === firstAt), "the first expedition's own row is gone");
+});
+
+// Round 4 / 1b #12: two callers get one Resource Node actor ---------------------------------------------------------------------
+test("NODE ACTOR LOCK: two callers at once (the actor not made yet, creation takes a moment) get ONE Resource Node actor", async () => {
+  const { actorList } = install();
+  const real = globalThis.Actor.create;
+  globalThis.Actor.create = async data => { await waitMs(20); return real(data); };
+  let made;
+  try { made = await Promise.all([exploration.ensureNodeActor(), exploration.ensureNodeActor(), exploration.ensureNodeActor()]); } finally { globalThis.Actor.create = real; }
+  assert.equal(actorList.filter(a => a.name === "Resource Node").length, 1);
+  assert.deepEqual(new Set(made.map(a => a.id)).size, 1, "every caller got the same actor");
+});
+
+// Round 4 / 1b #4: the player's search line escapes the node names ---------------------------------------------------------------------
+test("SEARCH WHISPER: a spotted node's name is escaped in the chat line, and the text the API returns stays plain", async () => {
+  const { bb, scene, env } = await world({ anchors: 0 });
+  await standOn(scene, bb);
+  const herb = await hiddenNode(scene, { nodeType: "herb", dc: 10 });
+  herb.name = "Herb<b>x</b>";
+  bb.perceptionRolls.push(roll(3, 30, 20));
+  const result = await search(bb, scene);
+  assert.deepEqual(result.spotted, ["Herb<b>x</b>"], "the API result is plain text");
+  assert.equal(env.chat.at(-1).content, "<p>You search the area. You spot: Herb&lt;b&gt;x&lt;/b&gt;.</p>");
 });

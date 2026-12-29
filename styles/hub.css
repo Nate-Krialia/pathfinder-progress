@@ -117,6 +117,9 @@
 .pfp-hub[data-layout="narrow"] button.pfp-option { grid-template-columns: minmax(0, 1fr) !important; }
 .pfp-hub[data-layout="narrow"] button.pfp-option > .pfp-option-name { grid-column: 1; }   /* stretch (never justify-self: start): fit-content would be as wide as the longest word and break-word would not get to break it */
 .pfp-hub[data-layout="narrow"] button.pfp-option > .pfp-option-tier { grid-column: 1; justify-self: start; text-align: start; }
+/* A Gather button sits in the narrow list pane: its two lines (the verb, then the skill and the modifier) are always stacked, wide window or not, so "Gather" is never squeezed between the columns. */
+.pfp-hub button.pfp-option.pfp-option-stack { grid-template-columns: minmax(0, 1fr) !important; }
+.pfp-hub button.pfp-option.pfp-option-stack > .pfp-option-name, .pfp-hub button.pfp-option.pfp-option-stack > .pfp-option-tier { grid-column: 1; justify-self: stretch; text-align: start; }
 .pfp-hub button.pfp-card { gap: 0.25em !important; }
 .pfp-hub .pfp-card-name { display: block; font-weight: 700; }
 .pfp-hub .pfp-card-note { display: block; color: var(--pfp-muted); font-size: 0.9em; }

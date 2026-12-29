@@ -87,12 +87,13 @@ function outcome(o) {
 }
 
 function stations(st) {
-  if (st.none) return `<section class="pfp-stations" aria-label="${esc(st.heading)}"><h3>${esc(st.heading)}</h3><p class="pfp-empty">${esc(st.none)}</p></section>`;
+  const blocked = st.blocked?.length ? `<ul class="pfp-facts">${st.blocked.map(b => `<li class="pfp-why">${esc(b.reason)}</li>`).join("")}</ul>` : "";
+  if (st.none) return `<section class="pfp-stations" aria-label="${esc(st.heading)}"><h3>${esc(st.heading)}</h3><p class="pfp-empty">${esc(st.none)}</p>${blocked}</section>`;
   return `<section class="pfp-stations" aria-label="${esc(st.heading)}"><h3>${esc(st.heading)}</h3><ul class="pfp-options">${st.options.map(o => `<li>${button({
     action: "pick-station", cls: "pfp-option", focus: `station:${o.id}`, pressed: o.selected, data: { station: o.id },
     label: `<span class="pfp-option-name">${esc(o.name)}</span><span class="pfp-option-tier">${esc(o.tierText)}</span><span class="pfp-stock">${esc(o.where)} · ${esc(o.feeText)}</span>`
       + `${o.cheapest || o.selected ? `<span class="pfp-badges">${o.cheapest ? `<span class="pfp-badge">${esc(o.cheapest)}</span>` : ""}${o.selected ? `<span class="pfp-badge">${esc(S.selectedWord)}</span>` : ""}</span>` : ""}`
-  })}</li>`).join("")}</ul></section>`;
+  })}</li>`).join("")}</ul>${blocked}</section>`;
 }
 
 function detailPane(body) {
@@ -151,6 +152,51 @@ function researchDetail(d) {
   <section class="pfp-outcome" aria-label="${esc(d.checks.heading)}"><h3>${esc(d.checks.heading)}</h3>${d.checks.empty ? `<p class="pfp-empty">${esc(d.checks.empty)}</p>` : `<ul class="pfp-facts">${d.checks.rows.map(r => `<li>${esc(r.text)}</li>`).join("")}</ul>`}</section></div>`;
 }
 
+// Explore tab ---------------------------------------------------------------------------------------------------------------------------------
+/** One spotted node: its name, then what it offers (see gatherOf in viewmodels-explore.js): a button per skill, a wait, "Queued", or the one neutral line. */
+function spottedItem(item) {
+  const g = item.gather;
+  const buttons = g.kind === "ready" ? `<ul class="pfp-options">${g.skills.map(k => `<li>${button({
+    action: "gather-node", cls: "pfp-option pfp-option-stack", focus: `gather:${item.id}:${k.skill}`, data: { node: item.id, skill: k.skill },
+    label: `<span class="pfp-option-name">${esc(S.gatherButton)}</span><span class="pfp-option-tier">${esc(k.label)}${k.modifierText ? ` ${esc(k.modifierText)}` : ""}</span>`
+  })}</li>`).join("")}</ul>` : "";
+  const note = g.note ? `<p class="pfp-note">${esc(g.note)}</p>` : "";
+  return `<li>${esc(item.name)}${note}${buttons}</li>`;
+}
+
+function exploreList(list) {
+  const cards = list.cards.map(c => `<li>${button({
+    action: "select-region", cls: "pfp-card", focus: c.key, pressed: c.selected, data: { region: c.id },
+    label: `<span class="pfp-card-name">${esc(c.name)}</span><span class="pfp-card-note">${esc(c.minDays)}</span>`
+      + `${c.pill || c.queued ? `<span class="pfp-badges">${c.pill ? `<span class="pfp-pill">${esc(c.pill)}</span>` : ""}${c.queued ? `<span class="pfp-badge">${esc(c.queued)}</span>` : ""}</span>` : ""}`
+  })}</li>`).join("");
+  const spotted = list.spotted;
+  return `<div class="pfp-pane pfp-list" data-scroll-key="list"><h2>${esc(list.heading)}</h2>${list.empty ? `<p class="pfp-empty">${esc(list.empty)}</p>${list.emptyLine ? `<p class="pfp-note">${esc(list.emptyLine)}</p>` : ""}` : `<ul class="pfp-cards">${cards}</ul>`}
+  <h3>${esc(spotted.heading)}</h3>${spotted.empty ? `<p class="pfp-empty">${esc(spotted.empty)}</p><p class="pfp-note">${esc(spotted.emptyLine)}</p>` : `<ul class="pfp-facts">${spotted.items.map(spottedItem).join("")}</ul>`}</div>`;
+}
+
+function exploreDetail(tab) {
+  const d = tab.detail;
+  let region;
+  if (d.kind !== "region") region = `<p class="pfp-empty">${esc(d.text)}</p>`;
+  else {
+    const skills = d.skills.options.map(o => `<li>${button({
+      action: "set-explore-skill", cls: "pfp-option", focus: `skill:${o.skill}`, pressed: o.selected, data: { skill: o.skill },
+      label: `<span class="pfp-option-name">${esc(o.label)}</span>${o.modifierText ? `<span class="pfp-option-tier">${esc(o.modifierText)}</span>` : ""}${o.selected ? `<span class="pfp-badges"><span class="pfp-badge">${esc(S.selectedWord)}</span></span>` : ""}`
+    })}</li>`).join("");
+    region = `<h2>${esc(d.name)}</h2><div class="pfp-badges">${d.pill ? `<span class="pfp-pill">${esc(d.pill)}</span>` : ""}<span class="pfp-badge">${esc(d.minDays)}</span></div>
+  <fieldset class="pfp-fieldset"><legend>${esc(d.skills.label)}</legend><ul class="pfp-options">${skills}</ul></fieldset>
+  <fieldset class="pfp-fieldset"><legend>${esc(d.days.label)}</legend><div class="pfp-row">${button({ action: "explore-days-down", label: esc(d.days.down.text), focus: "explore-days-down", disabled: d.days.down.disabled })}<span class="pfp-result">${esc(d.days.text)}</span>${button({ action: "explore-days-up", label: esc(d.days.up.text), focus: "explore-days-up", disabled: d.days.up.disabled })}</div><p class="pfp-note">${esc(d.days.note)}</p></fieldset>
+  <div class="pfp-actions">${button({ action: "queue-explore", label: esc(d.queue.text), focus: "queue-explore", cls: "pfp-primary", disabled: d.queue.disabled, whyId: "why-explore" })}</div>${d.queue.reason ? `<p id="why-explore" class="pfp-why">${esc(d.queue.reason)}</p>` : ""}`;
+  }
+  const queued = tab.queued.length ? `<section class="pfp-outcome" aria-label="${esc(S.waitingLabel)}"><h3>${esc(S.waitingLabel)}</h3><ul class="pfp-queue">${tab.queued.map(q => `<li class="pfp-queue-row"><span class="pfp-queue-label">${esc(q.text)}</span>`
+    + `${button({ action: "cancel-queued", label: esc(q.cancel), focus: `cancel:${q.actionId}`, data: { "action-id": q.actionId } })}</li>`).join("")}</ul></section>` : "";
+  const search = tab.search;
+  const searching = `<section class="pfp-outcome" aria-label="${esc(search.heading)}"><h3>${esc(search.heading)}</h3><p class="pfp-note">${esc(search.note)}</p>
+  <div class="pfp-actions">${button({ action: "search-area", label: esc(search.button.text), focus: "search-area", disabled: search.button.disabled, whyId: "why-search" })}</div>${search.button.reason ? `<p id="why-search" class="pfp-why">${esc(search.button.reason)}</p>` : ""}</section>`;
+  return `<div class="pfp-pane pfp-detail" data-scroll-key="detail">${region}${queued}${searching}</div>`;
+}
+
 // Compendium tab -----------------------------------------------------------------------------------------------------------------------------
 function compendiumList(tab) {
   const chips = tab.chips.map(c => button({ action: "set-category", label: `${esc(c.label)} <span class="pfp-count">${c.count}</span>`, focus: `category:${c.id}`, pressed: c.selected, cls: "pfp-chip", data: { category: c.id } })).join("");
@@ -179,6 +225,7 @@ export function renderHubMain(model) {
   const body = model.body.kind === "formulae"
     ? `<div class="pfp-body">${listPane(model.body.list)}${detailPane(model.body)}</div>`
     : model.body.kind === "research" ? `<div class="pfp-body">${researchList(model.body.list)}${researchDetail(model.body.detail)}</div>`
+    : model.body.kind === "explore" ? `<div class="pfp-body">${exploreList(model.body.list)}${exploreDetail(model.body)}</div>`
     : model.body.kind === "compendium" ? (model.body.unavailable ? `<div class="pfp-body"><div class="pfp-pane"><p class="pfp-empty">${esc(model.body.unavailable)}</p></div></div>` : `<div class="pfp-body">${compendiumList(model.body)}${compendiumDetail(model.body.detail)}</div>`)
     : `<div class="pfp-body"><div class="pfp-pane pfp-placeholder"><h2>${esc(model.body.tab)}</h2><p>${esc(model.body.text)}</p></div></div>`;
   return `<header class="pfp-bar"><h1>${esc(model.title)}: <span class="pfp-char">${esc(model.character.name)}</span></h1><div class="pfp-row">

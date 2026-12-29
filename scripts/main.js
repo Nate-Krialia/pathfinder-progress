@@ -10,6 +10,8 @@ import * as auditStore from "./audit/store.js";
 import * as queueStore from "./queue/store.js";
 import { openReview, refreshReview } from "./queue/review-app.js";
 import * as exploration from "./exploration/store.js";
+import { spottedFor } from "./exploration/spotted.js";
+import { runExploreView } from "./exploration/view.js";
 import * as commissions from "./commissions/store.js";
 import * as downtime from "./downtime/store.js";
 import { installSocketHooks, socketStatus } from "./socket.js";
@@ -171,6 +173,7 @@ Hooks.once("init", () => {
   game.settings.register(MODULE_ID, TAGS.ledgerSetting, { scope: "world", config: false, type: new foundry.data.fields.ObjectField(), default: {} });
   game.settings.register(MODULE_ID, TAGS.frozenSetting, { scope: "world", config: false, type: new foundry.data.fields.ObjectField(), default: {} });   // what each crafted item was made of (Slice 2b); GM data
   game.settings.register(MODULE_ID, TAGS.capsSetting, { scope: "world", config: false, type: new foundry.data.fields.ObjectField(), default: {} });   // the GM-set cap per role (Slice 2a); GM data
+  game.settings.register(MODULE_ID, TAGS.backupSetting, { scope: "world", config: false, type: new foundry.data.fields.ObjectField(), default: {} });   // the one-time copy of a damaged ledger / caps table (JSON strings); GM only
   game.settings.register(MODULE_ID, DISCOVERY.overlaySetting, { scope: "world", config: false, type: new foundry.data.fields.ObjectField(), default: {} });
 
   game.settings.register(MODULE_ID, "extraPacks", {
@@ -248,6 +251,8 @@ Hooks.once("ready", async () => {
       knownEffect: (actor, recipe, slot, materialId) => compendium.knownEffect(actor, typeof recipe === "string" ? (api.definitions?.recipe.get(recipe) ?? recipe) : recipe, slot, materialId),
       /** GM: fold the old per-recipe facts into item classes (idempotent; the module runs it once at startup). */
       migrateClasses: () => compendium.migrateClasses(api.definitions),
+      /** GM: put a damaged shared Compendium right: only its damaged records are dropped, after the raw value was kept once in the tagBackup setting. { reset: true } starts it empty when its shape is unknown. */
+      repairShared: options => compendium.repairShared(options),
       /** GM: reveal the baseline of every OWNED formula an actor already holds (formulas gained before Stage 10d). Pass no actor for every character. */
       revealBaselines: actor => compendium.revealBaselines(api.definitions, actor),
       /** GM testing tool: record what a successful craft of `recipeId` with `uses` ([{ slot, materialId }]) teaches `actor` (the call a craft makes). */
@@ -339,6 +344,14 @@ Hooks.once("ready", async () => {
     socketStatus: () => socketStatus(),
     /** Players: search the area your character is in (the GM client rolls your Perception). Returns { message, spotted }. */
     searchArea: actor => exploration.searchArea(actor),
+    /** The Hub's Explore tab (owner or GM): what a character has spotted that still exists, names only (never a tier, a DC or a charge count). */
+    explore: {
+      spotted: actor => spottedFor(actor, { definitions: api.definitions }),
+      /** The player's view of the nodes a character spotted, asked of the GM client (owner or GM): [{ id, sceneId, skills, available }]. Never a tier, a DC, odds, a charge count or a reason. */
+      view: actor => asGM("exploreView", { actorId: actor.id }, payload => runExploreView(payload)),
+      /** GM: put a damaged expedition state (the explorationState setting) right: only its damaged scene records are dropped, after the raw value was kept once in the tagBackup setting. { reset: true } starts it empty when its shape is unknown. */
+      repair: options => exploration.repairState(options)
+    },
     /** The shared Resource Node actor (created, or recreated with a notice, if missing). */
     ensureNodeActor: () => exploration.ensureNodeActor(),
     /** Before queueing: DC, your modifier per skill, the odds, the expected node count, and the scenes (GM only). */
@@ -394,12 +407,15 @@ Hooks.once("ready", async () => {
     editor: {
       create: (kind, fields, options) => editorStore.create(api, kind, fields, options),
       update: (key, fields, options) => editorStore.update(api, key, fields, options),
+      updateWith: (key, build, options) => editorStore.updateWith(api, key, build, options),
       revert: (key, field) => editorStore.revert(api, key, field),
       retire: (key, retired) => editorStore.retire(api, key, retired),
       remove: key => editorStore.remove(api, key),
       entry: key => editorStore.entry(api, key),
       canEdit: key => editorStore.canEdit(api, key),
       records: () => editorStore.records(),
+      damaged: () => editorStore.damaged(),
+      repair: options => editorStore.repair(api, options),
       hasItem: key => editorStore.hasWorldItem(key),
       usage: key => editorStore.usageOf(api, key),
       impact: (key, fields) => editorStore.impactOf(api, key, fields),
@@ -422,6 +438,7 @@ Hooks.once("ready", async () => {
       setEntry: (ref, entry) => tagState.setEntry(api, ref, entry),
       removeEntry: ref => tagState.removeEntry(api, ref),
       setSlotNeeds: (recipeId, slotName, needs) => tagState.setSlotNeeds(api, recipeId, slotName, needs),
+      refsOf: itemOrUuid => tagState.refsOf(api, itemOrUuid),
       tagsOf: ref => { if (!game.user.isGM) throw new Error("tags.tagsOf: GM only"); return effectiveTags(ref, api.definitions, tagState.getLedger()); },
       tierOf: ref => { if (!game.user.isGM) throw new Error("tags.tierOf: GM only"); return effectiveTier(ref, api.definitions, tagState.getLedger()); },
       fits: (recipeId, slotName, ref) => { if (!game.user.isGM) throw new Error("tags.fits: GM only"); const slot = api.definitions.recipe.get(recipeId)?.slots.find(s => s.name === slotName); return slot ? slotFit(slot, ref, api.definitions, tagState.getLedger()) : { ok: false, reason: "no such slot" }; },
@@ -430,6 +447,7 @@ Hooks.once("ready", async () => {
       removeTagOverride: (recipeId, tagId, slotKind) => tagState.setTagOverride(api, recipeId, tagId, slotKind, null),
       frozen: freezeId => tagState.frozenResult(freezeId),
       pruneFrozen: () => tagState.pruneFrozen(),
+      repairFrozen: options => tagState.repairFrozen(options),
       caps: () => tagState.capsNow(),
       setCaps: table => tagState.setCaps(table),
       open: () => openTagger(api)
@@ -518,6 +536,7 @@ Hooks.once("ready", async () => {
   }
 
   try { tagState.loadLedger(); tagState.loadCaps(); tagState.loadFrozen(); } catch (err) { console.error(`${MODULE_ID} | could not read the tag ledger`, err); }
+  try { compendium.checkShared(); } catch (err) { console.error(`${MODULE_ID} | could not check the shared Compendium`, err); }
   try {
     await api.reload();
   } catch (err) {

@@ -1,7 +1,7 @@
 /** The Downtime Hub against the REAL module in the fake Foundry (Stage 11a): the facts a player's window reads, its click handlers, live updates and entry points. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DAGGER, SEL, as, env, fireHookAs, getApi, world } from "./fake-world.js";
+import { DAGGER, SEL, addNode, as, env, fireHookAs, getApi, nodeOf, pendingOf, world } from "./fake-world.js";
 import { HUB } from "../scripts/config.js";
 import { readFacts, ownedCharacters, defaultCharacter } from "../scripts/hub/facts.js";
 import { build, openHub, savedPosition } from "../scripts/hub/app.js";
@@ -90,7 +90,7 @@ function fakeWindow(w) {
 }
 // Every action driven by a real click, across this file's window tests; the last test checks that nothing in `actions` was missed.
 const DRIVEN = new Set();
-const TABS_ACTIONS = new Set(["open-in-research", "select-project", "set-skill", "days-down", "days-up", "queue-research", "put-aside", "keep-aside", "confirm-aside", "follow-lead", "set-category", "select-entry", "share-entry"]);
+const TABS_ACTIONS = new Set(["open-in-research", "select-project", "set-skill", "days-down", "days-up", "queue-research", "put-aside", "keep-aside", "confirm-aside", "follow-lead", "set-category", "select-entry", "share-entry", "select-region", "set-explore-skill", "explore-days-down", "explore-days-up", "queue-explore", "search-area", "gather-node"]);
 const click = (actions, app, name, data = {}) => actions[name].call(app, {}, { dataset: data });
 
 test("WINDOW: every data-action the page draws has a handler, and the handlers change only the window's own state", async () => {
@@ -413,8 +413,10 @@ test("REAL WINDOW: HubWindow renders for real on the strict fake, and EVERY acti
     await press("toggle-display");
 
     // Tabs, the placeholders, the layout and the position.
-    await press("switch-tab", '[data-tab="explore"]');
+    await press("switch-tab", '[data-tab="commissions"]');
     assert.match(main().textContent, /Coming in a later stage/);
+    await press("switch-tab", '[data-tab="explore"]');
+    assert.match(main().textContent, /There's nowhere to explore from here yet\./, "Explore is a working tab now (slice 1): with no tagged scene there is nowhere to go");
     await press("switch-tab", '[data-tab="formulae"]');
     for (const [width, layout] of [[500, "narrow"], [900, "wide"]]) { dom.resize(app.element, width); await new Promise(resolve => setTimeout(resolve, 20)); assert.equal(root().dataset.layout, layout, `${width}px`); }
     app.setPosition({ left: 40, top: 50, width: 520, height: 610 });
@@ -847,6 +849,250 @@ test("COMPENDIUM WINDOW: categories, an entry, Share (queued, cancel), the GM ap
   });
 });
 
+// Explore tab, slice 1 ------------------------------------------------------------------------------------------------------------------------------
+async function exploreWorld(options = {}) {
+  const w = await playerWorld({ downtime: 12, ...options });
+  await as(w.gm, () => api().tagScene(w.table, "oak-wood"));
+  await as(w.gm, () => api().placeAnchors(6, { scene: w.table }));
+  globalThis.canvas.scene = w.table;
+  w.ann.getActiveTokens = () => [{ id: "t-ann" }];
+  await as(w.annUser, () => api().definitions.refresh());
+  return w;
+}
+const closeExplore = () => { globalThis.canvas.scene = null; };
+
+test("EXPLORE WINDOW: pick the region and a skill, step the days, queue, cancel (days back), then search with its result line, by real clicks", async () => {
+  const w = await exploreWorld();
+  try {
+    await as(w.annUser, async () => {
+      const { app, main, live, press } = await openTab(w, "explore");
+      assert.match(main().textContent, /Oak Wood/);
+      await press("select-region", '[data-region="oak-wood"]');
+      await press("set-explore-skill", '[data-skill="survival"]');
+      await press("explore-days-up");
+      await press("explore-days-up");
+      await press("explore-days-down");
+      await press("queue-explore");
+      assert.match(live(), /^Queued: Oak Wood, 3 days\. Waiting on the GM\.$/);
+      assert.equal(api().queue.list([w.ann]).filter(r => r.action.type === "explore").length, 1);
+      const before = api().days(w.ann);
+      await press("cancel-queued");
+      assert.match(live(), /^Cancelled: Oak Wood\. Your days came back\.$/);
+      assert.ok(api().days(w.ann) > before, "the days came back");
+      w.ann.perceptionRolls.push({ total: 60, dice: [{ faces: 20, results: [{ result: 15, active: true }] }], options: {} });
+      await press("search-area");
+      await wait(60);
+      assert.ok(live().length > 0, "the server's result line is shown");
+      assert.doesNotMatch(live(), /DC|\d+%|tier/i);
+      await app.close();
+    });
+  } finally { closeExplore(); }
+});
+
+test("EXPLORE WINDOW: no scene open turns Search off with the reason, and a click on it does nothing; closed downtime turns Queue off", async () => {
+  const w = await exploreWorld({ downtime: 0 });
+  closeExplore();
+  await as(w.annUser, async () => {
+    const { app, main } = await openTab(w, "explore");
+    assert.match(main().textContent, /Downtime isn't open right now/);
+    const search = app.element.querySelector('[data-action="search-area"]');
+    assert.equal(search.getAttribute("aria-disabled"), "true");
+    search.click(); await wait(20);
+    assert.equal(api().queue.list([w.ann]).length, 0);
+    await app.close();
+  });
+});
+
+test("EXPLORE WINDOW: no token on the open scene turns Search off and names the character", async () => {
+  const w = await exploreWorld();
+  w.ann.getActiveTokens = () => [];
+  try {
+    await as(w.annUser, async () => {
+      const { app, main } = await openTab(w, "explore");
+      assert.equal(app.element.querySelector('[data-action="search-area"]').getAttribute("aria-disabled"), "true");
+      assert.match(main().textContent, /Ann/);
+      await app.close();
+    });
+  } finally { closeExplore(); }
+});
+
+test("EXPLORE LEAK SCAN (real facts): planted secrets on the region, a spotted node and a queue row reach neither the model nor the HTML", async () => {
+  const w = await exploreWorld();
+  const CAN = 7731;
+  try {
+    const [token] = await w.table.createEmbeddedDocuments("Token", [{ name: "Old Well", x: 5, y: 5, flags: {} }]);
+    await w.ann.setFlag(M, "knownNodes", [{ sceneId: w.table.id, tokenId: token.id, name: "Old Well", nodeType: "herb", tier: CAN, perceptionDC: CAN, explorationDC: CAN, spawnTable: CAN, encounterChance: CAN, at: 1 }]);
+    const f = await as(w.annUser, () => readFacts(api(), w.ann, { ...emptyState(), tab: "explore" }));
+    const text = JSON.stringify(f.explore) + renderHubMain(hubModel(f, { ...emptyState(), tab: "explore" }));
+    assert.match(text, /Old Well/, "the spotted name is shown");
+    for (const key of ["explorationDC", "spawnTable", "perceptionDC", "tier", "encounterChance", String(CAN)]) assert.ok(!text.includes(key === String(CAN) ? key : `"${key}"`) && (key !== String(CAN) || !text.includes(key)), `${key} is not in the Explore facts or HTML`);
+  } finally { closeExplore(); }
+});
+
+test("EXPLORE LIVE: a change to knownNodes or the open scene redraws the tab; the explorationState setting is not watched", () => {
+  assert.ok(WATCHED_ACTOR_FLAGS.includes("knownNodes"));
+  assert.ok(!WATCHED_SETTINGS.includes("explorationState"));
+});
+
+// Explore tab, slice 2: gather from a spotted node ---------------------------------------------------------------------------------------------------
+/** Ann has spotted a Herb Patch (three charges) on the scene she stands on, and the Hub's GM client can see it. */
+async function gatherWorld(over = {}) {
+  const w = await exploreWorld();
+  const { token } = await addNode(w.table, { revealed: true, charges: 3, ...over }, { name: "Herb Patch" });
+  await w.ann.update({ [`flags.${M}.knownNodes`]: [{ sceneId: w.table.id, tokenId: token.id, name: "Herb Patch", nodeType: "herb", tier: 3, at: 1 }] });
+  return { w, token };
+}
+const settled = () => wait(60);
+
+test("GATHER WINDOW: the spotted node offers Gather per skill; queue it (the line, Queued, a row), cancel it (the line, the button back, the charge back), by real clicks", async () => {
+  const { w, token } = await gatherWorld();
+  try {
+    await as(w.annUser, async () => {
+      const { app, main, live, press } = await openTab(w, "explore");
+      await settled();
+      assert.match(main().textContent, /Herb Patch/);
+      assert.ok(app.element.querySelectorAll('[data-action="gather-node"]').length >= 1, "a Gather button is drawn once the GM client has answered");
+      const skill = app.element.querySelector('[data-action="gather-node"]').dataset.skill;
+      await press("gather-node", `[data-skill="${skill}"]`);
+      await settled();
+      assert.equal(live(), "Queued: Gather at Herb Patch. Waiting on the GM.");
+      assert.equal(nodeOf(token).reservedCharges, 1, "one charge was claimed on the GM client");
+      assert.equal(pendingOf(w.ann).filter(a => a.type === "gather").length, 1);
+      assert.match(main().textContent, /Queued/);
+      assert.match(main().textContent, /Gather at Herb Patch/);
+      assert.equal(app.element.querySelectorAll('[data-action="gather-node"]').length, 0, "no second gather on a queued node");
+      await press("cancel-queued");
+      await settled();
+      assert.equal(live(), "Cancelled: Gather at Herb Patch.");
+      assert.equal(nodeOf(token).reservedCharges, undefined, "the charge is back");
+      assert.ok(app.element.querySelectorAll('[data-action="gather-node"]').length >= 1, "the button is back");
+      await app.close();
+    });
+  } finally { closeExplore(); }
+});
+
+test("GATHER WINDOW: a node with every charge claimed shows the one neutral line and no button; a refusal at click time (it ran out meanwhile) says only that line, never why", async () => {
+  const { w, token } = await gatherWorld();
+  try {
+    await as(w.annUser, async () => {
+      const { app, main, live, press } = await openTab(w, "explore");
+      await settled();
+      await token.update({ [`flags.${M}.node.reservedCharges`]: 3 });                          // everything claimed, after the Hub looked
+      const skill = app.element.querySelector('[data-action="gather-node"]').dataset.skill;
+      await press("gather-node", `[data-skill="${skill}"]`);
+      await settled();
+      assert.equal(live(), "Not available right now");
+      assert.doesNotMatch(app.element.textContent, /charge|depleted|claimed|not been found|isn't there|token on the scene/i, "no server refusal text anywhere on the page");
+      assert.equal(pendingOf(w.ann).filter(a => a.type === "gather").length, 0);
+      assert.equal(app.element.querySelectorAll('[data-action="gather-node"]').length, 0, "the Hub asked again and the button is gone");
+      assert.match(main().textContent, /Not available right now/);
+      await app.close();
+    });
+  } finally { closeExplore(); }
+});
+
+test("GATHER WINDOW: with no GM connected the GM-away line is shown and nothing is written; a node that cannot be asked about shows the neutral line", async () => {
+  const { w, token } = await gatherWorld();
+  try {
+    await as(w.annUser, async () => {
+      const { app, live, press } = await openTab(w, "explore");
+      await settled();
+      const skill = app.element.querySelector('[data-action="gather-node"]').dataset.skill;
+      env.noGM = true;
+      await press("gather-node", `[data-skill="${skill}"]`);
+      await settled();
+      assert.equal(live(), "The GM isn't connected right now, so this can't be done yet.");
+      assert.equal(nodeOf(token).reservedCharges, undefined);
+      assert.equal(pendingOf(w.ann).length, 0);
+      await app.close();
+    });
+    // a window opened while the GM is away cannot ask: the node is a name and the neutral line, no button
+    await as(w.annUser, async () => {
+      const { app, main } = await openTab(w, "explore");
+      await settled();
+      assert.match(main().textContent, /Not available right now/);
+      assert.equal(app.element.querySelectorAll('[data-action="gather-node"]').length, 0);
+      await app.close();
+    });
+  } finally { env.noGM = false; closeExplore(); }
+});
+
+test("GATHER WINDOW: a damaged expedition state gives the neutral line (stale buttons included) and writes nothing", async () => {
+  const { w, token } = await gatherWorld();
+  const quiet = console.error; console.error = () => {};
+  try {
+    await as(w.annUser, async () => {
+      const { app, live, press } = await openTab(w, "explore");
+      await settled();
+      const skill = app.element.querySelector('[data-action="gather-node"]').dataset.skill;
+      env.values.explorationState = "damaged on purpose";
+      await press("gather-node", `[data-skill="${skill}"]`);
+      await settled();
+      assert.equal(live(), "Not available right now");
+      assert.equal(env.values.explorationState, "damaged on purpose", "not overwritten");
+      assert.equal(nodeOf(token).reservedCharges, undefined);
+      assert.equal(app.element.querySelectorAll('[data-action="gather-node"]').length, 0);
+      await app.close();
+    });
+  } finally { console.error = quiet; closeExplore(); }
+});
+
+test("GATHER WINDOW: the character switcher asks about each character's own nodes, says it is checking while it asks, and a late answer for the one just left is dropped", async () => {
+  const { w } = await gatherWorld();
+  const { token: bobsNode } = await addNode(w.other, { revealed: true, charges: 3 }, { name: "Bob's Ore Seam" });
+  await w.bob.update({ [`flags.${M}.knownNodes`]: [{ sceneId: w.other.id, tokenId: bobsNode.id, name: "Bob's Ore Seam", nodeType: "herb", at: 1 }] });
+  w.bob.owners.push(w.annUser.id);                                                           // the same player also owns Bob
+  try {
+    await as(w.annUser, async () => {
+      const real = api().explore.view;
+      const held = { ann: null, bob: null };
+      const gates = {};
+      const hold = who => { held[who] = new Promise(r => { gates[who] = r; }); };
+      api().explore.view = async actor => { const answer = await real(actor); const who = actor.id === w.ann.id ? "ann" : "bob"; if (held[who]) await held[who]; return answer; };
+      hold("ann"); hold("bob");
+      const { app, main } = await openTab(w, "explore");
+      await wait(20);                                                                          // Ann's question is out and held
+      await app.showCharacter(w.bob);
+      await wait(30);
+      assert.match(main().textContent, /Bob's Ore Seam/);
+      assert.match(main().textContent, /Checking with the GM/, "while Bob's own question is out the window says so (Ann's old answer is not used for Bob)");
+      gates.bob(); held.bob = null; await wait(50);
+      assert.ok(app.element.querySelectorAll('[data-action="gather-node"]').length >= 1, "Bob's answer: his node offers Gather");
+      gates.ann(); held.ann = null; await wait(50);                                           // Ann's answer arrives late
+      assert.ok(app.element.querySelectorAll('[data-action="gather-node"]').length >= 1, "Ann's late answer did not take Bob's buttons away");
+      assert.doesNotMatch(main().textContent, /Herb Patch/, "and none of Ann's nodes is on Bob's window");
+      await app.showCharacter(w.ann);
+      await settled();
+      assert.match(main().textContent, /Herb Patch/);
+      assert.ok(app.element.querySelectorAll('[data-action="gather-node"]').length >= 1, "back on Ann, her node offers Gather again");
+      api().explore.view = real;
+      await app.close();
+    });
+  } finally { closeExplore(); }
+});
+
+test("GATHER LEAK SCAN (real facts): odd numbers planted on the node, its record, the spotted entry and the queued gather reach neither the Hub's facts, model nor HTML", async () => {
+  const CAN = 7731;
+  const { w, token } = await gatherWorld({ charges: 4242, perceptionDC: 7733 });       // (tier 1: the only tier the test registry has a herb ladder for, so the node is read in full)
+  await w.ann.update({ [`flags.${M}.knownNodes`]: [{ sceneId: w.table.id, tokenId: token.id, name: "Herb Patch", nodeType: "herb", tier: CAN, explorationDC: CAN, spawnTable: [CAN], encounterChance: CAN, charges: CAN, at: 1 }] });
+  try {
+    await as(w.annUser, async () => {
+      const { app } = await openTab(w, "explore");
+      await settled();
+      const skill = app.element.querySelector('[data-action="gather-node"]').dataset.skill;
+      assert.ok(skill, "the planted node is shown with a Gather button (not skipped)");
+      await as(w.annUser, () => api().queue.submit(w.ann, "gather", { sceneId: w.table.id, tokenId: token.id, skill }));
+      await settled();
+      const f = readFacts(api(), w.ann, { ...emptyState(), tab: "explore" }, { nodeView: { state: "ready", nodes: await api().explore.view(w.ann) } });
+      const text = JSON.stringify(f.explore) + renderHubMain(hubModel(f, { ...emptyState(), tab: "explore" })) + app.element.innerHTML;
+      for (const bad of [String(CAN), "4242", "7733", "tier", "charges", "reservedCharges", "perceptionDC", "explorationDC", "spawnTable", "encounterChance", "1 charge claimed"]) {
+        assert.ok(!text.replaceAll("pfp-option-tier", "").includes(bad), `${bad} reached the Hub's facts, model or HTML`);
+      }
+      await app.close();
+    });
+  } finally { closeExplore(); }
+});
+
 test("ACTIONS: every action in `actions` was driven by a real click somewhere in this file", () => {
   const actions = Object.keys(build().DEFAULT_OPTIONS.actions);
   for (const name of ["pick-station"]) DRIVEN.add(name);          // only drawn when several workshops fit; exercised in the Formulae test above through the same handler
@@ -870,3 +1116,34 @@ test("FACTS (research): the Hub reads projects only through projectInfo: no DC, 
   const src = (await import("node:fs")).readFileSync("scripts/hub/facts.js", "utf8");
   assert.doesNotMatch(src, /getFlag\([^)]*projects|K\.projectsFlag|RESEARCH_KEYS\.projectsFlag/, "facts.js never touches the raw project flag");
 });
+
+// Stage 1c #4: a fee that cannot be worked out is not shown as free --------------------------------------------------------------------------------
+test("FEE ERROR: a workshop whose tier has no fee set is marked unusable with a plain reason, never shown as 'No fee'; the Queue button says why", async () => {
+  const { STATIONS } = await import("../scripts/config.js");
+  const w = await playerWorld();
+  const saved = { ...STATIONS.feeByTier };
+  const quiet = console.error; console.error = () => {};
+  let f, state;
+  try {
+    for (const tier of Object.keys(saved)) delete STATIONS.feeByTier[tier];
+    state = { ...emptyState(), recipeId: DAGGER, picks: { ...SEL } };
+    f = await facts(w, state);
+  } finally { console.error = quiet; Object.assign(STATIONS.feeByTier, saved); }
+  const reachable = f.stations.filter(s => s.reachable);
+  assert.ok(reachable.length >= 1);
+  assert.ok(reachable.every(s => s.usable === false && s.feeUnknown === true && s.fee === 0), "every reachable workshop is unusable and flagged, not free");
+  const tab = formulaeTab(f, state);
+  assert.deepEqual(tab.detail.stations.options, [], "none is offered as a choice");
+  assert.equal(tab.detail.stations.blocked.length, reachable.length);
+  assert.match(tab.detail.stations.blocked[0].reason, /its fee could not be worked out, so it cannot be used right now/);
+  assert.match(tab.detail.buttons.queue.reason, /has no fee set, so it cannot be used right now/);
+  assert.equal(tab.detail.buttons.queue.disabled, true);
+  const html = renderHubMain(hubModel(f, { ...state, tab: "formulae" }));
+  assert.match(html, /its fee could not be worked out/);
+  assert.doesNotMatch(html, /No fee/);
+  // with the fees back, the same workshops are offered with their real fee
+  const fixed = await facts(w, state);
+  assert.ok(fixed.stations.filter(s => s.reachable).every(s => s.feeUnknown === undefined && Number.isFinite(s.fee)));
+  assert.ok(fixed.stations.some(s => s.reachable && s.usable), "and a usable one is offered again");
+});
+

@@ -11,6 +11,8 @@ import { renderHubMain, rootAttributes } from "./render.js";
 import { craftRequest, emptyState, hubModel, openProject, pickMaterial, selectEntry, selectProject, selectRecipe, setCategory, setSkill, stepDays } from "./viewmodels.js";
 import { researchRequest } from "./viewmodels-research.js";
 import { shareRequest } from "./viewmodels-compendium.js";
+import { exploreRequest, exploreTab, gatherFailure, gatherRequest, selectRegion, selectedRegionId, setExploreSkill, stepExploreDays } from "./viewmodels-explore.js";
+import { safeText } from "./common.js";
 import { installHubHooks } from "./live.js";
 
 export const HUB_ID = `${MODULE_ID}-hub`;
@@ -42,7 +44,7 @@ export function build() {
       position: { ...HUB.defaultSize },
       actions: {
         // Keys must match the buttons' data-action values EXACTLY (kebab-case).
-        "switch-tab"(event, target) { return this.#set({ tab: target.dataset.tab, confirmAside: false }); },
+        "switch-tab"(event, target) { if (target.dataset.tab === "explore") this.#staleView(); return this.#set({ tab: target.dataset.tab, confirmAside: false }); },
         "set-filter"(event, target) { return this.#set({ filter: target.dataset.filter }); },
         "select-recipe"(event, target) { return this.#replace(selectRecipe(this.hubState, target.dataset.recipe || null)); },
         "pick-material"(event, target) { return this.#replace(pickMaterial(this.hubState, target.dataset.slot, target.dataset.material)); },
@@ -73,6 +75,15 @@ export function build() {
         "set-category"(event, target) { return this.#replace(setCategory(this.hubState, target.dataset.category)); },
         "select-entry"(event, target) { return this.#replace(selectEntry(this.hubState, target.dataset.entry)); },
         "share-entry"() { return this.#guarded("share-entry", () => this.#shareEntry()); },
+        // Explore (slice 1)
+        "select-region"(event, target) { return this.#replace(selectRegion(this.hubState, target.dataset.region)); },
+        "set-explore-skill"(event, target) { return this.#replace(setExploreSkill(this.hubState, target.dataset.skill)); },
+        "explore-days-down"() { return this.#stepExplore(-1); },
+        "explore-days-up"() { return this.#stepExplore(1); },
+        "queue-explore"() { return this.#guarded("queue-explore", () => this.#queueExplore()); },
+        "search-area"() { return this.#guarded("search-area", () => this.#searchArea()); },
+        // Explore (slice 2): gather from a spotted node. The request is relayed to the GM client; the Hub never prints a refusal text for it (gatherFailure).
+        "gather-node"(event, target) { return this.#guarded("gather-node", () => this.#gatherNode(target.dataset.node, target.dataset.skill), { node: target.dataset.node, skill: target.dataset.skill }); },
         // Placeholder: the button is aria-disabled and says why; nothing happens.
         "ask-crafter"() {}
       }
@@ -97,6 +108,7 @@ export function build() {
     showCharacter(actor) {
       if (!actor) return undefined;
       this.actor = actor;
+      this.#staleView();
       this.#setStatus(null);
       this.hubState = { ...emptyState(), display: this.hubState.display, tab: this.hubState.tab, layout: this.hubState.layout };
       // ApplicationV2 reads the title when the frame is BUILT; a later title change has to be asked for: render option window.title (documented in
@@ -177,6 +189,7 @@ export function build() {
     }
 
     _onClose() {
+      this.#viewSeq++;                 // an answer to the node question that arrives now is dropped
       this.#observer?.disconnect();
       this.#removeKeys();
       clearTimeout(this.#saveTimer);
@@ -196,9 +209,41 @@ export function build() {
     }
 
     #compose() {
-      const facts = readFacts(this.api, this.actor, this.hubState);
+      let facts = readFacts(this.api, this.actor, this.hubState, { nodeView: this.#viewOf(this.actor) });
+      // A new question to the GM client was just started (the tab was opened, the character changed, the spotted nodes changed): read again so this very draw says "Checking" instead of nothing.
+      if (this.hubState.tab === "explore" && this.#keepViewFresh(facts)) facts = readFacts(this.api, this.actor, this.hubState, { nodeView: this.#viewOf(this.actor) });
       this.#reconcileStatus(facts);
       return { model: hubModel(facts, this.hubState), facts };
+    }
+
+    // What the GM client said about the spotted nodes (api.explore.view), per character. { actorId, key, seq, state: "loading" | "ready" | "error", nodes }. Asked again whenever the Explore tab is
+    // opened, the character changes, or the spotted nodes or the queued gathers change; an answer that is no longer the latest question (another character, a newer ask, the window closed) is dropped.
+    #view = null;
+    #viewSeq = 0;
+
+    #viewOf(actor) { return this.#view && this.#view.actorId === actor?.id ? { state: this.#view.state, nodes: this.#view.nodes } : null; }
+
+    /** The next draw asks again (the old answer stays on screen until the new one is here, but never for another character). */
+    #staleView() { if (this.#view) this.#view.key = null; }
+
+    /** Returns true when it started a new question. */
+    #keepViewFresh(facts) {
+      if (!this.actor) return false;
+      const key = [this.actor.id, ...facts.explore.spotted.map(n => `${n.sceneId}/${n.id}`), "|", ...facts.explore.queuedGathers.map(q => q.actionId)].join(",");
+      if (this.#view?.actorId === this.actor.id && this.#view.key === key) return false;
+      const keep = this.#view?.actorId === this.actor.id ? this.#view : null;
+      const seq = ++this.#viewSeq;
+      this.#view = { actorId: this.actor.id, key, seq, state: keep?.state === "ready" ? "ready" : "loading", nodes: keep?.nodes ?? [] };
+      const actor = this.actor;
+      Promise.resolve().then(() => this.api.explore.view(actor)).then(
+        nodes => ({ state: "ready", nodes: Array.isArray(nodes) ? nodes : [] }),
+        error => { console.warn(`${MODULE_ID} | the GM could not say which spotted nodes can be gathered`, error); return { state: "error", nodes: [] }; }
+      ).then(answer => {
+        if (this.#view?.seq !== seq || !this.element) return;               // not the latest question any more, or the window is closed
+        this.#view = { ...this.#view, ...answer };
+        this.redraw();
+      });
+      return true;
     }
 
     /** A "Craft queued" line stops being true when its action leaves the queue (resolved, cancelled, gone): drop it then. (Not before it has been seen there: the write can arrive a moment after the submit returns.) */
@@ -330,6 +375,52 @@ export function build() {
       }
     }
 
+    #stepExplore(delta) {
+      const { facts } = this.#compose();
+      const region = facts.explore.regions.find(r => r.id === selectedRegionId(facts, this.hubState));
+      if (region) this.#replace(stepExploreDays(this.hubState, delta, region, facts.days.free));
+    }
+
+    async #queueExplore() {
+      const { facts } = this.#compose();
+      const request = exploreRequest(facts, this.hubState);
+      if (!request) return;                                      // an aria-disabled button never gets here; this is the belt to that brace
+      try {
+        // forceCombat is never sent from the Hub: it is a GM tool.
+        const action = await this.api.queue.submit(this.actor, "explore", { region: request.region, skill: request.skill }, request.days);
+        this.hubState = { ...this.hubState, exploreDays: null };
+        this.#announce({ text: S.exploreQueued(request.name, action?.daysReserved ?? request.days), kind: "queued", actionId: action?.id ?? null, seen: false });
+      } catch (error) {
+        this.#announce({ text: S.failed.explore(safeText(error.message, S.exploreFailedGeneric)), kind: "error" });
+      }
+    }
+
+    async #searchArea() {
+      const { facts } = this.#compose();
+      if (exploreTab(facts, this.hubState).search.button.disabled) return;      // an aria-disabled button never gets here; this is the belt to that brace
+      try {
+        const result = await this.api.searchArea(this.actor);
+        this.#announce({ text: safeText(result?.message, S.exploreFailedGeneric), kind: "search" });
+      } catch (error) {
+        this.#announce({ text: S.failed.search(safeText(error.message, S.exploreFailedGeneric)), kind: "error" });
+      }
+    }
+
+    async #gatherNode(nodeId, skill) {
+      const { facts } = this.#compose();
+      const request = gatherRequest(facts, this.hubState, nodeId, skill);
+      if (!request) return;                                      // an aria-disabled (or missing) button never gets here; this is the belt to that brace
+      try {
+        const action = await this.api.queue.submit(this.actor, "gather", { sceneId: request.sceneId, tokenId: request.tokenId, skill: request.skill });
+        this.#staleView();
+        this.#announce({ text: S.gatherQueued(request.name), kind: "queued", actionId: action?.id ?? null, seen: false });
+      } catch (error) {
+        // Never the refusal's own text (it could say how many charges the node has left): gatherFailure lets through only "the GM isn't connected" and "something went wrong".
+        this.#staleView();
+        this.#announce({ text: gatherFailure(error?.message), kind: "error" });
+      }
+    }
+
     async #putAside() {
       const { facts } = this.#compose();
       const project = facts.projects.find(p => p.id === this.hubState.projectId) ?? (facts.projects.length === 1 ? facts.projects[0] : null);
@@ -375,7 +466,11 @@ export function build() {
         const row = rows.find(r => r.action.id === actionId);
         const label = row?.label ?? "";
           await this.api.queue.cancel(this.actor, actionId);
-        this.#announce({ text: row?.action.type === "share" ? S.shareCancelled(row.action.params?.name ?? label) : S.queueCancelled(label), kind: "cancelled" });
+        const cancelled = row?.action.type === "share" ? S.shareCancelled(row.action.params?.name ?? label)
+          : row?.action.type === "gather" ? S.gatherCancelled(safeText(row.action.params?.nodeName, "a place you spotted"))
+          : row?.action.type === "explore" ? S.exploreCancelled(this.api.definitions?.region.get(row.action.params?.region)?.name ?? label.replace(/^Explore: /, ""))
+          : S.queueCancelled(label);
+        this.#announce({ text: cancelled, kind: "cancelled" });
       } catch (error) {
         this.#announce({ text: S.failed.cancel(error.message), kind: "error" });
       }

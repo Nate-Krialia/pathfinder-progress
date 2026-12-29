@@ -102,6 +102,7 @@ export const S = {
   stationFee: fee => (fee === 0 ? "No fee" : `${fee} gp`),
   stationTier: tier => `Tier ${tier}`,
   stationCheapest: "Cheapest",
+  stationFeeUnknown: "its fee could not be worked out, so it cannot be used right now. Ask the GM.",
 
   // Buttons
   queueCraft: "Queue the craft",
@@ -110,6 +111,7 @@ export const S = {
   reasonSlotEmpty: "Choose a material for every slot first.",
   reasonShort: names => `You don't have enough ${names.join(" and ")}.`,
   reasonNoStation: "No workshop you can use is within reach for this.",
+  reasonStationFee: "A workshop in reach has no fee set, so it cannot be used right now. Ask the GM.",
   reasonNoDays: (need, have) => `This takes ${need} ${need === 1 ? "day" : "days"} and you have ${have} free.`,
   reasonNoGold: (fee, have) => `The station fee is ${fee} gp and you have ${have} gp.`,
   reasonNotKnown: "You haven't learned this formula yet.",
@@ -123,7 +125,9 @@ export const S = {
     share: message => `Couldn't share this: ${message}`,
     cancel: message => `Couldn't cancel this: ${message}`,
     aside: message => `Couldn't put this aside: ${message}`,
-    lead: message => `Couldn't start researching: ${message}`
+    lead: message => `Couldn't start researching: ${message}`,
+    explore: message => `Couldn't queue the expedition: ${message}`,
+    search: message => `Couldn't search: ${message}`
   },
   noAnswer: "The GM didn't answer, try again",
   loadingNote: "Loading",
@@ -192,6 +196,39 @@ export const S = {
   leadResume: W.leadResume,
   leadNote: W.leadNote,
   leadStartAgain: "Pick the study up again",
+
+  // Explore tab (slice 1: the expedition, the search and what was spotted; players never see a DC, odds, a charge or how many nodes there are)
+  exploreHeading: "Where you can explore",
+  exploreNone: "There's nowhere to explore from here yet.",
+  exploreNoneLine: "Ask the GM which place your party can reach.",
+  exploreLoading: "Loading the places you can explore\u2026",
+  pickRegion: "Pick a place on the left.",
+  dangerPill: { low: "Low danger", moderate: "Moderate danger", high: "High danger" },
+  exploreMinDays: n => `At least ${n} ${n === 1 ? "day" : "days"}`,
+  exploreDaysText: n => (n === 1 ? "1 day" : `${n} days`),
+  exploreDaysNote: "The GM runs the expedition in secret.",
+  exploreQueue: n => `Queue ${n} ${n === 1 ? "day" : "days"} of exploring`,
+  reasonPickRegion: "Pick a place to explore first.",
+  exploreQueuedRow: (region, days) => `${region}: ${days === 1 ? "1 day" : `${days} days`}`,
+  exploreQueued: (region, days) => `Queued: ${region}, ${days === 1 ? "1 day" : `${days} days`}. Waiting on the GM.`,
+  exploreCancelled: region => `Cancelled: ${region}. Your days came back.`,
+  exploreFailedGeneric: "Something went wrong. Ask the GM.",
+  searchHeading: "Search the area",
+  searchButton: "Search the area",
+  searchNote: "Each character gets one search of each scene.",
+  searchNoScene: "Open the scene you're on first.",
+  searchNoToken: name => `${name} has no token on this scene.`,
+  spottedHeading: "Things you've spotted",
+  spottedNone: "Nothing spotted yet.",
+  spottedNoneLine: "Searching the area can turn things up.",
+  // Gathering from a spotted node (slice 2). One neutral line wherever a reason could reveal how many charges a node has left; never a number, a tier or a refusal text.
+  gatherNotAvailable: "Not available right now",
+  gatherChecking: "Checking with the GM\u2026",
+  gatherQueuedBadge: "Queued",
+  gatherButton: "Gather",
+  gatherQueued: name => `Queued: Gather at ${name}. Waiting on the GM.`,
+  gatherCancelled: name => `Cancelled: Gather at ${name}.`,
+  gatherQueuedRow: name => `Gather at ${name}`,
 
   // Compendium tab
   compendiumHeading: "Compendium",

@@ -301,7 +301,7 @@ export const HUB = {
     { id: "formulae", label: "Formulae", working: true },
     { id: "research", label: "Research", working: true },
     { id: "commissions", label: "Commissions", working: false },
-    { id: "explore", label: "Explore", working: false },
+    { id: "explore", label: "Explore", working: true },
     { id: "workshop", label: "Workshop", working: false },
     { id: "compendium", label: "Compendium", working: true }
   ],
@@ -354,6 +354,8 @@ export const EFFECT_SAVES = { will: "Will", fortitude: "Fortitude", reflex: "Ref
 export const EFFECTS = {
   maxValue: 4,                       // a valued condition never goes above this (a critical failure on a save adds 1, up to the cap)
   dedupeMs: 10000,                   // a consumable's second card (Use on the card) within this long of the first is the same use
+  seenMessageMs: 3600000,            // the hook remembers a message it has handled for this long (a chat message never fires twice; the memory only stops two cards for one)
+  seenMax: 500,                      // and never more than this many messages, or consumable uses (the oldest go first): the memory stays small in a long session
   cardFlag: "fx",                    // the flag on the GM's card message
   craftedFlag: "crafted"             // the flag on a crafted item (written by buildCraftedItemData)
 };
@@ -365,6 +367,7 @@ export const TAGS = {
   maxPassCap: 6,
   maxDepth: 3,                           // Slice 3: how many crafted items may be nested inside each other (a GM setting in the caps table overrides it)
   frozenSetting: "tagCrafted",           // Slice 2b: GM-only record of what each crafted item was made of (tags, tiers, the stacked result), keyed by an opaque id on the item
+  backupSetting: "tagBackup",            // a damaged ledger / caps table is kept here ONCE, as a JSON string (so no uuid or name ever becomes an object key), before the empty one replaces it
   capsSetting: "tagCaps",                // Slice 2a: the GM-set cap per role (one world-wide table)
   // PF2e bonus types a tag effect may carry (GM-set per effect; "untyped" is the default and means none). Stored and carried on the stacked result; 2a emits no typed modifier yet.
   bonusTypes: ["untyped", "item", "status", "circumstance"],

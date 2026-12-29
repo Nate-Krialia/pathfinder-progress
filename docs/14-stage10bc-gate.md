@@ -245,6 +245,7 @@ await (async () => {
 // [Player] materials, the wolf (yield still locked: nothing shown, no question marks) and the region.
 await (async () => {
   const p = globalThis.__p2 ?? (() => { throw new Error("run the Player helper (step 3) first"); })();
+  await p.until(() => p.api.compendium.view(p.hero).entries.regions.length === 1);   // the GM's step 7 reaches this window as a later update: wait for it (the checks below say what was read if it never came)
   const view = p.api.compendium.view(p.hero);
   const wolf = view.entries.creatures.find(c => c.name === "Gate Wolf");
   p.check("2 materials, 1 creature, 1 region", view.entries.materials.length === 2 && view.entries.creatures.length === 1 && view.entries.regions.length === 1, JSON.stringify([view.entries.materials.length, view.entries.creatures.length, view.entries.regions.length]));
@@ -323,7 +324,8 @@ await (async () => {
   p.check("sharing the same thing twice is refused", again === "Gate Ore is already waiting for the GM to approve sharing it.", again);
   const result = await p.api.queue.cancel(p.hero, wolf.id);
   p.check("cancelling the wolf share works", result.cancelled === true || result.refunded === 0, JSON.stringify(result));
-  p.check("2 shares are left waiting", p.pending().filter(a => a.type === "share").length === 2);
+  const left = await p.until(() => p.pending().filter(a => a.type === "share").length === 2);   // relayed to the GM: wait for the update to arrive here
+  p.check("2 shares are left waiting", Boolean(left), JSON.stringify(p.pending().map(a => [a.type, a.id])));
   return p.done();
 })();
 ```
@@ -357,14 +359,21 @@ await (async () => {
 
 ## Step 14 [Player]: the shared entry and the private one
 
+The GM's approve and reject (step 13) reach this window as a later update, so the "no share is waiting" check waits for it (up to 6 s) instead of reading at once. It prints one `REPORT pending at first read:` line first (what this window held the moment the step started), and on a pass says how many ms the wait took; on a failure it prints every pending action left (id, type, key) with the character and the user.
+
 ```js
 // [Player] Gate Ore is now both yours and shared; the rejected region stayed private; the queue holds no share any more.
 await (async () => {
   const p = globalThis.__p2 ?? (() => { throw new Error("run the Player helper (step 3) first"); })();
+  const listOf = () => p.pending().map(a => ({ id: a.id, type: a.type, key: a.params?.key ?? null }));
+  console.log(`REPORT pending at first read: ${JSON.stringify(listOf())}`);
+  const started = Date.now();
+  const noShare = await p.until(() => !p.pending().some(a => a.type === "share"), 6000);   // relayed from the GM: wait for the update to arrive here
+  const waited = Date.now() - started;
   const view = p.api.compendium.view(p.hero);
   p.check("Gate Ore is marked as both", view.entries.materials.find(m => m.id === "g2-ore")?.source === "both", JSON.stringify(view.entries.materials.map(m => [m.id, m.source])));
   p.check("Yard Wood is still only yours", view.entries.regions.find(r => r.name === "Yard Wood")?.source === "own");
-  p.check("no share is waiting", !p.pending().some(a => a.type === "share"));
+  p.check("no share is waiting", Boolean(noShare), noShare ? `waited ${waited} ms for the update` : `still pending after ${waited} ms: ${JSON.stringify({ character: p.hero.name, user: game.user.name, pending: listOf() })}`);
   p.check("hasMaterial answers for a discovered material", p.api.compendium.hasMaterial(p.hero, "g2-ore") === true && p.api.compendium.hasMaterial(p.hero, "g2-nothing") === false);
   return p.done();
 })();
@@ -411,7 +420,8 @@ await (async () => {
   p.check("it is labelled 'no effect yet'", hearth.goalName === "Yard Bench: hearth 1 (no effect yet)", hearth.goalName);
   p.check("2 Gate Ore are held", p.look().ore === before.ore - 2);
   const back = await p.api.workshop.putAside(p.hero, hearth.id);
-  p.check("putting it aside returns exactly the 2 Gate Ore", JSON.stringify(back) === JSON.stringify({ returned: [{ materialId: "g2-ore", units: 2 }] }) && JSON.stringify(p.look()) === JSON.stringify(before), JSON.stringify([back, p.look()]));
+  const settled = await p.until(() => JSON.stringify(p.look()) === JSON.stringify(before));   // relayed to the GM: wait for the update to arrive here
+  p.check("putting it aside returns exactly the 2 Gate Ore", JSON.stringify(back) === JSON.stringify({ returned: [{ materialId: "g2-ore", units: 2 }] }) && Boolean(settled), JSON.stringify({ before, afterPutAside: p.look(), back }));
   const again = await p.refused(() => p.api.workshop.putAside(p.hero, hearth.id));
   p.check("a second put-aside is refused and returns nothing", again === '"Yard Bench: hearth 1 (no effect yet)" is abandoned, not active.' && JSON.stringify(p.look()) === JSON.stringify(before), again);
   const row = p.api.stationsFor(p.hero).find(s => s.id === "g2-bench");
@@ -458,7 +468,8 @@ await (async () => {
   p.check("1 day is reserved (2 days minus 2 cuts, but never below 1)", action.daysReserved === 1 && after.reserved === 1, action.daysReserved);
   p.check("the 1 gp station fee and 2 Gate Ore were taken", action.params.escrow.feeCopper === 100 && after.gold === before.gold - 1 && after.ore === before.ore - 2, JSON.stringify(after));
   const result = await p.api.queue.cancel(p.hero, action.id);
-  p.check("cancel gives everything back", JSON.stringify(p.look()) === JSON.stringify(before), JSON.stringify([result, p.look()]));
+  const settled = await p.until(() => JSON.stringify(p.look()) === JSON.stringify(before));   // the cancel is relayed to the GM: wait for the update to arrive here
+  p.check("cancel gives everything back", Boolean(settled), JSON.stringify({ before, afterCancel: p.look(), result, pending: p.pending().map(a => a.id) }));
   return p.done();
 })();
 ```
@@ -547,10 +558,11 @@ await (async () => {
   const p = globalThis.__p2 ?? (() => { throw new Error("run the Player helper (step 3) first"); })();
   const build = p.pending().find(a => a.type === "build");
   const result = await p.api.queue.cancel(p.hero, build.id);
-  p.check("everything is exactly as before the build was queued", JSON.stringify(p.look()) === JSON.stringify(p.keep.beforeBuild ?? p.look()) && p.keep.beforeBuild !== undefined, JSON.stringify([result, p.look(), p.keep.beforeBuild]));
+  const settled = await p.until(() => p.keep.beforeBuild !== undefined && JSON.stringify(p.look()) === JSON.stringify(p.keep.beforeBuild));   // relayed to the GM: wait for the update to arrive here
+  p.check("everything is exactly as before the build was queued", Boolean(settled), JSON.stringify({ beforeBuild: p.keep.beforeBuild, afterCancel: p.look(), result, pending: p.pending().map(a => a.id) }));
   const again = await p.refused(() => p.api.queue.cancel(p.hero, build.id));
   p.check("a second cancel is refused (nothing returned twice)", /^Gate Smith has no queued action "[^"]+"$/.test(again ?? ""), again);
-  p.check("still exactly as before", JSON.stringify(p.look()) === JSON.stringify(p.keep.beforeBuild));
+  p.check("still exactly as before", JSON.stringify(p.look()) === JSON.stringify(p.keep.beforeBuild), JSON.stringify({ beforeBuild: p.keep.beforeBuild, now: p.look() }));
   const action = await p.api.queue.submit(p.hero, "build", { blueprint: "g2-camp", selection: { anvil: "g2-ore", hearthstone: "g2-gem" } });
   p.check("queued again", action.type === "build" && p.look().reserved === 3);
   return p.done();
@@ -640,7 +652,8 @@ await (async () => {
   const paid = await p.api.queue.submit(p.hero, "craft", { recipe: "g2-blade", selection: sel, stationId: "g2-bench" });
   p.check("queued at the Yard Bench, the 1 gp fee is taken", paid.params.escrow.feeCopper === 100 && p.look().gold === before.gold - 1, JSON.stringify(paid.params.escrow));
   await p.api.queue.cancel(p.hero, paid.id);
-  p.check("both cancelled: exactly as before", JSON.stringify(p.look()) === JSON.stringify(before), JSON.stringify(p.look()));
+  const settled = await p.until(() => JSON.stringify(p.look()) === JSON.stringify(before));   // relayed to the GM: wait for the update to arrive here
+  p.check("both cancelled: exactly as before", Boolean(settled), JSON.stringify({ before, afterCancel: p.look(), pending: p.pending().map(a => a.id) }));
   return p.done();
 })();
 ```
@@ -721,7 +734,7 @@ await (async () => {
   const M = "pathfinder-progress", api = game.modules.get(M).api;
   const problems = [];
   const attempt = async (what, fn) => { try { await fn(); } catch (error) { problems.push(`${what}: ${error.message}`); } };
-  const names = ["Gate Smith", "Gate Bystander", "Gate Wolf"];
+  const names = ["Gate Smith", "Gate Bystander", "Gate Wolf", "Gate Wolf Jr."];
   const actors = names.map(n => game.actors.getName(n)).filter(a => a?.getFlag(M, "gateThrowaway2") === true);
   const ids = actors.map(a => a.id);
   const scene = game.scenes.getName("Gate Yard");
@@ -748,7 +761,7 @@ await (async () => {
     const book = game.settings.get(M, "sharedCompendium");
     if (!book) return;
     const drop = (entries, keep) => Object.fromEntries(Object.entries(entries ?? {}).filter(([k, e]) => keep(k, e)));
-    const next = { ...book, materials: drop(book.materials, k => !k.startsWith("g2-")), creatures: drop(book.creatures, (k, e) => e?.name !== "Gate Wolf"), regions: drop(book.regions, k => !k.startsWith("g2-")) };
+    const next = { ...book, materials: drop(book.materials, k => !k.startsWith("g2-")), creatures: drop(book.creatures, (k, e) => !["Gate Wolf", "Gate Wolf Jr."].includes(e?.name)), regions: drop(book.regions, k => !k.startsWith("g2-")) };
     if (JSON.stringify(next) !== JSON.stringify(book)) await game.settings.set(M, "sharedCompendium", next);
   });
   await attempt("audit ledger", async () => {
@@ -772,3 +785,107 @@ await (async () => {
 ```
 
 Expected: `problems: []`, `actorsLeft: 0`, `sceneLeft: false`, `downtimeOpen: false`, `stationStateLeft: 0`, `partyStationsLeft: 0`, and the audit list empty. In the Player window, run `delete globalThis.__p2` (or just reload).
+
+## Step 32 [GM]: a creature whose name has a dot (new: the dot-free key, on real Foundry)
+
+**What to do and see:**
+- Run SETUP (Step 2) again if you ran CLEANUP (Step 31) since. Steps 3 to 30 are not needed.
+- Run the block below in the GM window. It makes the creature **Gate Wolf Jr.** (the name ends in a dot), puts it in a combat with Gate Smith, shares the entry with the party and approves it.
+- You should see: `PASS:` lines and `ALL PASS`. The block prints the keys of Smith's saved Compendium and of the saved shared setting, so a key that Foundry changed shows up in the line.
+- Why: Foundry reads a dot in an object's key as a path when it saves data. The creature's key is its name with each dot written `%2e` (`gate wolf jr%2e`), so it must be saved flat. The entry still holds the real name.
+- Finish with Step 33 (CLEANUP again).
+
+```js
+// [GM] A creature called "Gate Wolf Jr.": recorded in a combat, shared and approved. The saved keys are printed; none may contain a dot, and the real name must read back.
+await (async () => {
+  const g = globalThis.__g2 ?? (() => { throw new Error("run SETUP (step 2) first"); })();
+  const { M } = g, smith = g.smith(), scene = g.scene();
+  const NAME = "Gate Wolf Jr.", KEY = "gate wolf jr%2e";
+  const existing = game.actors.getName(NAME);
+  if (existing && existing.getFlag(M, "gateThrowaway2") !== true) throw new Error(`"${NAME}" already exists and was not made by this check; rename or delete it first`);
+  const jr = existing ?? await Actor.create({ name: NAME, type: "npc", ownership: { default: 0 }, system: { traits: { value: ["animal"] } }, flags: { [M]: { gateThrowaway2: true } } });
+  if (!scene.tokens.some(t => t.actorId === jr.id)) { const td = await jr.getTokenDocument({ x: 800, y: 100 }); await scene.createEmbeddedDocuments("Token", [td.toObject()]); }
+  const tokenOf = actor => scene.tokens.find(t => t.actorId === actor.id);
+  const combat = await Combat.create({ scene: scene.id, flags: { [M]: { gateThrowaway2: true } } });
+  await combat.createEmbeddedDocuments("Combatant", [smith, jr].map(a => ({ tokenId: tokenOf(a).id, sceneId: scene.id, actorId: a.id })));
+  const entry = await g.until(() => g.book(smith).creatures?.[KEY]);
+  const flagKeys = Object.keys(g.book(smith).creatures ?? {});
+  const flagValues = JSON.stringify({ savedFlagKeys: flagKeys, entry });
+  g.check("Smith has an entry for Gate Wolf Jr. under the dot-free key, with the real name", Boolean(entry) && entry.key === KEY && entry.name === NAME, flagValues);
+  g.check("every creature key saved in Smith's Compendium is flat (no dot, no nested object)", flagKeys.length > 0 && flagKeys.every(k => !k.includes(".")) && flagKeys.includes(KEY), flagValues);
+  const mine = g.api.compendium.all().characters.find(c => c.actorId === smith.id);
+  g.check("the Compendium reads back and lists the creature by its real name", Boolean(mine) && mine.creatures.some(c => c.name === NAME), JSON.stringify(mine?.creatures?.map(c => c.name)));
+  const action = await g.api.queue.submit(smith, "share", { kind: "creature", key: KEY });
+  const approved = await g.api.queue.resolve(smith, action.id, { chat: false });
+  g.check("the share was approved", approved?.status === "resolved", JSON.stringify(approved));
+  const sharedKeys = await g.until(() => { const keys = Object.keys(game.settings.get(M, "sharedCompendium")?.creatures ?? {}); return keys.includes(KEY) ? keys : false; });
+  const stored = JSON.stringify({ savedSharedKeys: sharedKeys || Object.keys(game.settings.get(M, "sharedCompendium")?.creatures ?? {}), savedSharedSetting: game.settings.get(M, "sharedCompendium")?.creatures?.[KEY] });
+  g.check("the saved shared setting holds the creature under the dot-free key, and no key has a dot", Array.isArray(sharedKeys) && sharedKeys.includes(KEY) && sharedKeys.every(k => !k.includes(".")), stored);
+  g.check("no audit mismatches", g.api.audit.scan().length === 0, JSON.stringify(g.api.audit.scan()));
+  return g.done();
+})();
+```
+
+## Step 33 [GM]: CLEANUP again (always run this, even if a step failed)
+
+**What to do and see:**
+- Nothing to click.
+- Run the block below (the same block as Step 31). It also removes Gate Wolf Jr. and its shared entry.
+- You should see: `problems: []`, `actorsLeft: 0`, `sceneLeft: false`, `downtimeOpen: false`, `stationStateLeft: 0`, `partyStationsLeft: 0` and an empty audit list.
+
+```js
+// [GM] CLEANUP: deletes everything the gate made and puts back what it changed. Safe to run twice.
+await (async () => {
+  const M = "pathfinder-progress", api = game.modules.get(M).api;
+  const problems = [];
+  const attempt = async (what, fn) => { try { await fn(); } catch (error) { problems.push(`${what}: ${error.message}`); } };
+  const names = ["Gate Smith", "Gate Bystander", "Gate Wolf", "Gate Wolf Jr."];
+  const actors = names.map(n => game.actors.getName(n)).filter(a => a?.getFlag(M, "gateThrowaway2") === true);
+  const ids = actors.map(a => a.id);
+  const scene = game.scenes.getName("Gate Yard");
+  const ours = scene?.getFlag(M, "gateThrowaway2") === true ? scene : null;
+  const user = game.users.getName("Test");
+
+  for (const combat of game.combats?.filter(c => c.getFlag(M, "gateThrowaway2") === true) ?? []) await attempt("delete a combat", () => combat.delete());
+  if (ours) {
+    await attempt("party location", async () => { await game.settings.set(M, "partyLocation", ours.getFlag(M, "gateOriginalLocation") ?? ""); });
+    await attempt("clear the map", () => api.clearMap(ours));
+    await attempt("clear the anchors", () => api.clearAnchors(ours, { confirm: true }));
+    await attempt("untag the scene", () => api.untagScene(ours, "g2-wood"));
+    await attempt("the explorationState entry", async () => { const all = game.settings.get(M, "explorationState") ?? {}; delete all[ours.id]; await game.settings.set(M, "explorationState", all); });
+    await attempt("delete the scene", () => ours.delete());
+  }
+  await attempt("downtime", async () => {
+    const period = api.downtime.state();
+    if (!period.open || Object.keys(period.participants).every(id => ids.includes(id))) await game.settings.set(M, "downtime", {});
+    else problems.push("downtime: a real period is open, so it was left alone");
+  });
+  await attempt("the Yard Bench's saved state", async () => { if ((game.settings.get(M, "stationState") ?? []).some(e => e.stationId === "g2-bench")) await api.clearStationState("g2-bench"); });
+  await attempt("the party workshop", async () => { const list = game.settings.get(M, "partyStations") ?? []; if (list.some(s => s.blueprintId === "g2-camp")) await game.settings.set(M, "partyStations", list.filter(s => s.blueprintId !== "g2-camp")); });
+  await attempt("the shared Compendium", async () => {
+    const book = game.settings.get(M, "sharedCompendium");
+    if (!book) return;
+    const drop = (entries, keep) => Object.fromEntries(Object.entries(entries ?? {}).filter(([k, e]) => keep(k, e)));
+    const next = { ...book, materials: drop(book.materials, k => !k.startsWith("g2-")), creatures: drop(book.creatures, (k, e) => !["Gate Wolf", "Gate Wolf Jr."].includes(e?.name)), regions: drop(book.regions, k => !k.startsWith("g2-")) };
+    if (JSON.stringify(next) !== JSON.stringify(book)) await game.settings.set(M, "sharedCompendium", next);
+  });
+  await attempt("audit ledger", async () => {
+    const ledger = api.audit.ledger();
+    for (const id of ids) delete ledger[id];
+    if (ledger._events) ledger._events.history = ledger._events.history.filter(h => !/Gate |Yard /.test(h.text));
+    await game.settings.set(M, "auditLedger", ledger);
+  });
+  await attempt("Test's character", async () => {
+    const original = user?.getFlag(M, "gateOriginalCharacter");
+    if (!user || original === undefined) return;
+    await user.update({ character: original !== "none" && game.actors.get(original) ? original : null });
+    await user.unsetFlag(M, "gateOriginalCharacter");
+  });
+  for (const actor of actors) await attempt(`delete ${actor.name}`, () => actor.delete());
+  for (const [kind, id] of [["blueprint", "g2-camp"], ["recipe", "g2-blade"], ["region", "g2-wood"], ["nodeType", "g2-patch"], ["station", "g2-bench"], ["material", "g2-gem"], ["material", "g2-hide"], ["material", "g2-ore"], ["town", "g2-away"], ["town", "g2-town"]]) api.definitions[kind].delete(id);
+  delete globalThis.__g2;
+  delete globalThis.__p2;
+  return { problems, actorsLeft: game.actors.filter(a => names.includes(a.name)).length, sceneLeft: Boolean(game.scenes.getName("Gate Yard")), downtimeOpen: api.downtime.isOpen(), testUsersCharacter: user?.character?.name ?? null, stationStateLeft: (game.settings.get(M, "stationState") ?? []).filter(e => e.stationId === "g2-bench").length, partyStationsLeft: (game.settings.get(M, "partyStations") ?? []).filter(s => s.blueprintId === "g2-camp").length, audit: api.audit.scan() };
+})();
+```
+

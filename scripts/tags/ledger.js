@@ -13,6 +13,16 @@ export const emptyLedger = () => ({ v: TAGS.ledgerVersion, items: {} });
 
 const isPlainObject = v => v !== null && typeof v === "object" && !Array.isArray(v);
 
+// An item reference is often a uuid ("Compendium.pf2e.equipment-srd.Item.<id>"), which has dots in it. Foundry reads a dot in an object's key as a path when it saves data (a flag key may not
+// contain one for that reason), so the ledger is SAVED with the dots written as %2E (and a % as %25) and READ back with them restored. Everything in memory uses the real reference.
+const encodeKey = key => String(key).replaceAll("%", "%25").replaceAll(".", "%2E");
+const decodeKey = key => String(key).replaceAll("%2E", ".").replaceAll("%25", "%");
+const mapKeys = (ledger, fn) => ({ v: ledger?.v, items: Object.fromEntries(Object.entries(ledger?.items ?? {}).map(([key, entry]) => [fn(key), structuredClone(entry)])) });
+/** The ledger as it is written to the world setting: no key has a dot in it. */
+export const encodeLedger = ledger => mapKeys(ledger, encodeKey);
+/** The ledger as it was read from the world setting, with the real references back. */
+export const decodeLedger = ledger => mapKeys(ledger, decodeKey);
+
 /** What a stored ledger must look like; a damaged setting is an error to show, never silently replaced. */
 export function ledgerProblems(ledger) {
   if (!isPlainObject(ledger) || ledger.v !== TAGS.ledgerVersion || !isPlainObject(ledger.items)) return ["the saved tag ledger has an unknown shape"];
@@ -96,10 +106,10 @@ export function tagTiers(ref, registry, ledger) {
 /** The tags an item carries: its material's single `tag` first (the migration on read), then the ledger's, without repeats. A crafted item: native, then inherited. */
 export const effectiveTags = (ref, registry, ledger) => tagTiers(ref, registry, ledger).map(t => t.tag);
 
-/** The tier an item counts as: the ledger's (the GM's word), else the material's own, else null. A crafted item: the tier it was given when it was made. */
+/** The tier an item counts as: the ledger's (the GM's word), else the material's own, else null. A crafted item: the tier it was given when it was made (never null). */
 export function effectiveTier(ref, registry, ledger) {
   const rec = craftedRecord(ref, ledger);
-  if (rec) return Number.isInteger(rec.tier) ? rec.tier : null;
+  if (rec) return Number.isInteger(rec.tier) ? rec.tier : 1;          // a crafted item always has a tier (a record saved before that rule, with none, counts as tier 1)
   const own = ledger?.items?.[ref]?.tier;
   return Number.isInteger(own) ? own : (registry?.material?.get(ref)?.tier ?? null);
 }

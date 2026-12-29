@@ -21,6 +21,7 @@ import { normalizeDisplay } from "./display.js";
 import { slotRoles } from "../data/roles.js";
 import { researchTab } from "./viewmodels-research.js";
 import { CATEGORIES, compendiumTab } from "./viewmodels-compendium.js";
+import { exploreTab } from "./viewmodels-explore.js";
 
 import { cap, downtimeGate, effectLines, plural, roleText, safeText } from "./common.js";
 export { downtimeGate, effectLines, roleText };
@@ -164,8 +165,10 @@ export function slotPane(facts, recipe, picks) {
 export function stationChoices(stations, stationId) {
   const usable = stations.filter(s => s.reachable && s.usable !== false).sort((a, b) => a.fee - b.fee || a.tier - b.tier || a.name.localeCompare(b.name));
   const chosen = usable.find(s => s.id === stationId) ?? usable[0] ?? null;
+  // Workshops in reach that cannot be used because their fee is unknown: named, with a plain reason (never shown as free).
+  const blocked = stations.filter(s => s.reachable && s.feeUnknown).sort((a, b) => a.name.localeCompare(b.name)).map(s => ({ id: s.id, name: s.name, reason: `${s.name}: ${S.stationFeeUnknown}` }));
   return {
-    heading: S.stationHeading, none: usable.length === 0 ? S.stationNone : null, chosenId: chosen?.id ?? null,
+    heading: S.stationHeading, none: usable.length === 0 ? S.stationNone : null, chosenId: chosen?.id ?? null, blocked,
     options: usable.map((s, i) => ({ id: s.id, name: s.name, where: s.where, tierText: S.stationTier(s.tier), fee: s.fee, feeText: S.stationFee(s.fee), selected: s.id === chosen?.id, cheapest: i === 0 ? S.stationCheapest : "" }))
   };
 }
@@ -230,7 +233,7 @@ export function queueButton(facts, recipe, picks, stationId) {
   if (!gate.open) reason = gate.reason;
   else if (!allSlotsPicked(recipe, picks)) reason = S.reasonSlotEmpty;
   else if (short.length) reason = S.reasonShort(short);
-  else if (stations.none) reason = S.reasonNoStation;
+  else if (stations.none) reason = stations.blocked.length ? S.reasonStationFee : S.reasonNoStation;
   else if (days > facts.days.free) reason = S.reasonNoDays(days, facts.days.free);
   else if (chosenFee(stations) > facts.gp) reason = S.reasonNoGold(chosenFee(stations), facts.gp);
   else if (facts.preview && !facts.preview.ok) reason = S.reasonPreview(facts.preview.errors[0]);
@@ -284,12 +287,13 @@ export function hubModel(facts, state) {
     body: state.tab === "formulae" ? { kind: "formulae", ...formulaeTab(facts, state) }
       : state.tab === "research" ? { kind: "research", ...researchTab(facts, state) }
       : state.tab === "compendium" ? { kind: "compendium", ...compendiumTab(facts, state) }
+      : state.tab === "explore" ? { kind: "explore", ...exploreTab(facts, state) }
       : { kind: "placeholder", text: S.comingLater, tab: HUB.tabs.find(t => t.id === state.tab)?.label ?? "" },
     liveLabel: S.liveRegionLabel
   };
 }
 
-export const emptyState = () => ({ tab: "formulae", filter: "all", recipeId: null, picks: {}, stationId: null, projectId: null, skill: null, checkDays: 1, confirmAside: false, category: "materials", entryKey: null, showQueue: false, showDisplay: false, showSwitch: false, layout: "wide", display: normalizeDisplay(null) });
+export const emptyState = () => ({ tab: "formulae", filter: "all", recipeId: null, picks: {}, stationId: null, projectId: null, skill: null, checkDays: 1, confirmAside: false, category: "materials", entryKey: null, regionId: null, exploreSkill: null, exploreDays: null, showQueue: false, showDisplay: false, showSwitch: false, layout: "wide", display: normalizeDisplay(null) });
 
 /** When the viewed formula changes, its picks start EMPTY again (nothing is ever filled in for the player). */
 export function selectRecipe(state, recipeId) {

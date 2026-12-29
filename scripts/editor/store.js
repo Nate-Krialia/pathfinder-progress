@@ -16,8 +16,12 @@ import * as playerDefs from "../data/playerDefs.js";
 import * as stations from "../stations/store.js";
 import { buildRegistry } from "./build.js";
 import { exportBundle, planImport } from "./exchange.js";
-import { emptyStore, keyOf } from "./layer.js";
+import { emptyStore, identityFieldsIn, keyOf, repairStore } from "./layer.js";
+import { backUpOnce } from "../backup.js";
+import { afterSave } from "../after-save.js";
+import { withLock } from "../queue/lock.js";
 import { EDITOR_SETTING, readEditorStore, writeEditorStore } from "./setting.js";
+import { changeOverlay, readOverlay } from "../discovery/overlay.js";
 
 const requireGM = what => { if (!game.user?.isGM) throw new Error(`${what}: GM only`); };
 
@@ -32,7 +36,20 @@ const kindOf = key => key.split(":")[0];
 const idOf = key => key.split(":").slice(1).join(":");
 
 const base = api => api.baseSources ?? [];
-const current = () => readEditorStore().store;
+/**
+ * The saved store for a WRITE (create, edit, remove, import, fold, clear): it THROWS while the saved definitions are damaged, naming the damaged records. A damaged store used to load as
+ * empty and the next write replaced it, taking every definition the editor had made. (The raw copy is kept once in the backup setting; api.editor.repair() drops only the damaged records.)
+ */
+function current() {
+  const { store, problems, raw } = readEditorStore();
+  if (problems.length) {
+    backUpOnce("editor", raw, "editor definitions");        // once only; the loader has usually done it already
+    throw new EditorError(`The editor's saved definitions are damaged (${problems.join("; ")}), so nothing can be saved until they are repaired. api.editor.repair() drops only the damaged records; a copy of the damaged data is kept in the "tagBackup" setting.`, { problems, damaged: true });
+  }
+  return store;
+}
+/** The saved store for READING and showing (the window's lists): a damaged one reads as empty here, but no write can go ahead (see current). */
+const viewStore = () => readEditorStore().store;
 
 /** Swap the in-memory registry for a freshly built one, the way `reload` does (the refresh hook, the station errors), without re-reading the packs. */
 function install(api, built) {
@@ -43,11 +60,14 @@ function install(api, built) {
 }
 
 /** What the packs plus the saved edits build, and the definitions that exist only in memory (a test fixture, a gate's fakes): the editor leaves those alone. */
+const memoryOnlyOf = (api, registry) => {
+  const memoryOnly = [];
+  for (const [kind, map] of Object.entries(api.definitions ?? {})) if (map instanceof Map) for (const [id, rec] of map) if (!registry[kind]?.has(id)) memoryOnly.push([kind, id, rec]);
+  return memoryOnly;
+};
 function baseline(api) {
   const built = buildRegistry(base(api), current());
-  const memoryOnly = [];
-  for (const [kind, map] of Object.entries(api.definitions ?? {})) if (map instanceof Map) for (const [id, rec] of map) if (!built.registry[kind]?.has(id)) memoryOnly.push([kind, id, rec]);
-  return { built, memoryOnly };
+  return { built, memoryOnly: memoryOnlyOf(api, built.registry) };
 }
 
 /** Check a candidate store in memory; on success write it, install the new registry (memory-only definitions kept) and tell the players. */
@@ -60,20 +80,45 @@ async function commitStore(api, candidate) {
   await writeEditorStore(candidate);
   for (const [kind, id, rec] of memoryOnly) if (!built.registry[kind].has(id)) built.registry[kind].set(id, rec);
   install(api, built);
-  await api.publishDefinitions?.();
   return built;
 }
 
+/** After a change is saved and installed: tell the players the definitions changed and write the log line. A failure of either is a warning, never a failed save (see after-save.js). */
+const saved = (api, logText) => afterSave("the editor change", [["publishing the definitions to the players", () => api.publishDefinitions?.()], ...(logText ? [["writing the audit log line", () => logWorldEvent(logText)]] : [])]);
+
 /** Does this definition come from the packs or the editor (so an edit can be saved), as opposed to existing only in memory? */
 export const canEdit = (api, key) => isSaved(api, key);
-const isSaved = (api, key) => Boolean(buildRegistry(base(api), current()).registry[kindOf(key)]?.has(idOf(key)));
+const isSaved = (api, key) => Boolean(buildRegistry(base(api), viewStore()).registry[kindOf(key)]?.has(idOf(key)));
 
 const clone = x => structuredClone(x);
 const withRecord = (store, rec) => { const next = clone(store); next.records[keyOf(rec.kind, rec.id)] = rec; return next; };
 
+// Repair ----------------------------------------------------------------------------------------------------------------
+/** What is wrong with the saved definitions right now (plain sentences; empty = fine). Reads only. */
+export const damaged = () => readEditorStore().problems;
+
+/**
+ * GM: put a damaged store right by dropping ONLY its damaged records (the sound ones stay and load again). The raw damaged value is kept once in the backup setting first. A store whose
+ * outer shape is unknown has nothing to salvage record by record: that is refused unless `{ reset: true }` is passed (it then starts empty; the raw copy stays in the backup).
+ */
+async function repairIn(api, { reset = false } = {}) {
+  requireGM("editor.repair");
+  const { problems, raw } = readEditorStore();                     // read again inside the lock: the raw copy was already kept, before the lock, by repair() below
+  if (!problems.length) return { repaired: false, dropped: [] };
+  const fixed = repairStore(raw);
+  if (!fixed.usable && !reset) throw new EditorError("The editor's saved definitions have an unknown shape, so there is nothing to salvage record by record. A copy is kept in the \"tagBackup\" setting. api.editor.repair({ reset: true }) starts the editor's definitions empty.", { problems, damaged: true });
+  const memoryOnly = memoryOnlyOf(api, buildRegistry(base(api), emptyStore()).registry);       // the registry was loaded with the damaged store read as empty
+  await writeEditorStore(fixed.store);
+  const built = buildRegistry(base(api), fixed.store);
+  for (const [kind, id, rec] of memoryOnly) if (!built.registry[kind].has(id)) built.registry[kind].set(id, rec);
+  install(api, built);
+  await saved(api, `editor: repaired the saved definitions (dropped ${fixed.dropped.length})`);
+  return { repaired: true, dropped: fixed.dropped };
+}
+
 // Reading -----------------------------------------------------------------------------------------------------------
 /** Where a definition comes from: "world" (made in the editor), "pack" (untouched) or "pack, edited here". */
-export function originOf(key, store = current()) {
+export function originOf(key, store = viewStore()) {
   const rec = store.records[key];
   return rec ? (rec.mode === "new" ? "world" : "pack, edited here") : "pack";
 }
@@ -114,12 +159,12 @@ export function usageOf(api, key) {
 export function entry(api, key) {
   const record = api.definitions?.[kindOf(key)]?.get(idOf(key));
   if (!record) return null;
-  const rec = current().records[key];
+  const rec = viewStore().records[key];
   return { key, kind: kindOf(key), id: idOf(key), record: clone(record), origin: originOf(key), editedFields: rec?.mode === "patch" ? Object.keys(rec.fields) : [], retired: Boolean(record.retired) };
 }
 
 /** The editor's saved records (for the list's "made here" / "edited here" tags). */
-export const records = () => clone(current().records);
+export const records = () => clone(viewStore().records);
 
 /** Is there a WORLD item (not an actor's copy) for this definition? The window offers "Make an item" when there is not. */
 export const hasWorldItem = key => adapter.copiesOf(kindOf(key), idOf(key)).some(c => c.actor === null);
@@ -145,11 +190,13 @@ function defaultsFor(kind, fields) {
  * Create a definition AND its linked world item. `fields` for a material: { name, tier?, value?, bulk?, img?, description?, tag?, label?, research?, effectBlocks?, id? };
  * for a note: { name, recipeId, preset?: "plan" | "research", ... }. Returns { key, record, item }.
  */
-export async function create(api, kind, fields, { makeItem = true } = {}) {
+async function createIn(api, kind, fields, { makeItem = true } = {}) {
   requireGM("editor.create");
   if (!["material", "note", "tag"].includes(kind)) throw new EditorError(`the editor makes materials, notes and tags (not "${kind}")`);
   if (!String(fields?.name ?? "").trim()) throw new EditorError("Give it a name first.");
   const store = current();
+  // `id` is the id the caller WANTS (made unique and stored as the record's id, never as a field); a field called `kind` would try to change what the record is.
+  if (Object.hasOwn(fields ?? {}, "kind")) throw new EditorError('"kind" names the record and cannot be a field; the kind is the first argument.');
   const { id: wanted, ...rest } = fields;
   const id = uniqueId(api, store, wanted ? slugify(wanted) : slugify(fields.name));
   let data = defaultsFor(kind, rest);
@@ -160,7 +207,7 @@ export async function create(api, kind, fields, { makeItem = true } = {}) {
   const record = api.definitions[kind].get(id);
   let item = null;
   if (makeItem && kind !== "tag") item = await adapter.createWorldItem(kind, record, { folder: await adapter.ensureItemFolder(kind === "material" ? "Materials" : "Notes") });
-  await logWorldEvent(`editor: created ${kind} "${record.name}"`);
+  await saved(api, `editor: created ${kind} "${record.name}"`);
   return { key: keyOf(kind, id), record, item };
 }
 
@@ -183,8 +230,10 @@ export function impactOf(api, key, fields) {
  * Change fields of a definition. A field set to `undefined` or `null` is removed (a patch field goes back to the pack's value). If characters already know something that
  * this changes, nothing is written until the caller passes `confirmed: true` (the window asks the GM first).
  */
-export async function update(api, key, fields, { confirmed = false } = {}) {
+async function updateIn(api, key, fields, { confirmed = false } = {}) {
   requireGM("editor.update");
+  const identity = identityFieldsIn(fields);
+  if (identity.length) throw new EditorError(`"${identity.join('" and "')}" name the record and cannot be edited as a field.`);
   const store = current();
   const record = api.definitions[kindOf(key)]?.get(idOf(key));
   if (!record) throw new EditorError(`There is no ${key} to edit.`);
@@ -199,22 +248,22 @@ export async function update(api, key, fields, { confirmed = false } = {}) {
   const next = withRecord(store, rec);
   if (rec.mode === "patch" && !Object.keys(rec.fields).length) delete next.records[key];     // nothing left to patch: the pack's definition shows again
   await commitStore(api, next);
-  await logWorldEvent(`editor: edited ${key}`);
+  await saved(api, `editor: edited ${key}`);
   return entry(api, key);
 }
 
 /** Take back an edit of a pack definition (every field, or one). */
-export async function revert(api, key, field) {
+async function revertIn(api, key, field) {
   requireGM("editor.revert");
   const rec = current().records[key];
   if (!rec || rec.mode !== "patch") throw new EditorError("That item has no edits to take back.");
-  return update(api, key, field ? { [field]: undefined } : Object.fromEntries(Object.keys(rec.fields).map(f => [f, undefined])), { confirmed: true });
+  return updateIn(api, key, field ? { [field]: undefined } : Object.fromEntries(Object.keys(rec.fields).map(f => [f, undefined])), { confirmed: true });
 }
 
-export const retire = (api, key, retired = true) => update(api, key, { retired: retired ? true : undefined }, { confirmed: true });
+const retireIn = (api, key, retired = true) => updateIn(api, key, { retired: retired ? true : undefined }, { confirmed: true });
 
 /** Delete an editor-made definition that nothing uses. A pack's definition can only be retired. */
-export async function remove(api, key) {
+async function removeIn(api, key) {
   requireGM("editor.remove");
   const store = current();
   const rec = store.records[key];
@@ -225,7 +274,7 @@ export async function remove(api, key) {
   delete next.records[key];
   await commitStore(api, next);
   for (const c of adapter.copiesOf(kindOf(key), idOf(key))) if (c.actor === null && c.item.getFlag?.(MODULE_ID, "template")) await c.item.delete();
-  await logWorldEvent(`editor: deleted ${key}`);
+  await saved(api, `editor: deleted ${key}`);
   return true;
 }
 
@@ -248,17 +297,18 @@ export async function makeItem(api, key) {
 }
 
 // Tracks (the Discovery tracks window folded in) -------------------------------------------------------------------------
-const overlayNow = () => game.settings.get(MODULE_ID, DISCOVERY.overlaySetting) ?? {};
+const overlayNow = readOverlay;
+/** Take ONE key out of the overlay (under the overlay lock). Returns whether it was there. */
+const dropFromOverlay = async key => (await changeOverlay(overlay => { if (!(key in overlay)) return undefined; delete overlay[key]; return overlay; })).changed;
 
 /** Set (or with null clear) one item's research track. Clearing also works for an ORPHANED overlay entry (its item is gone). */
-export async function setTrack(api, key, track) {
+async function setTrackIn(api, key, track) {
   requireGM("setTrack");
   const kind = kindOf(key), exists = Boolean(api.definitions?.[kind]?.get(idOf(key)));
   if (track === null) {
-    const overlay = overlayNow();
-    if (key in overlay) { const next = { ...overlay }; delete next[key]; await game.settings.set(MODULE_ID, DISCOVERY.overlaySetting, next); }
-    if (exists && current().records[key]?.fields?.research) await update(api, key, { research: undefined }, { confirmed: true });
-    else if (!exists && !(key in overlay) && !current().records[key]) throw new EditorError(`There is no track for ${key}.`);
+    const hadOverlay = await dropFromOverlay(key);
+    if (exists && current().records[key]?.fields?.research) await updateIn(api, key, { research: undefined }, { confirmed: true });
+    else if (!exists && !hadOverlay && !current().records[key]) throw new EditorError(`There is no track for ${key}.`);
     return true;
   }
   if (!exists) throw new Error(`setTrack: unknown item "${key}"`);
@@ -271,31 +321,37 @@ export async function setTrack(api, key, track) {
       if (!recipeId || !api.definitions.recipe.get(recipeId)) throw new Error(`setTrack: milestone ${i + 1}: pick a formula that exists`);
     }
   });
-  await update(api, key, { research: track }, { confirmed: true });
+  await updateIn(api, key, { research: track }, { confirmed: true });
   // The editor's record is now the only source: an older overlay entry for the same item would otherwise still win.
-  const overlay = overlayNow();
-  if (key in overlay) { const next = { ...overlay }; delete next[key]; await game.settings.set(MODULE_ID, DISCOVERY.overlaySetting, next); }
+  await dropFromOverlay(key);
   return true;
 }
 
 /** Fold the old tracks overlay into the editor's records (once; later calls find nothing). Overlay entries whose item is gone stay as leftovers. */
-export async function foldOverlay(api) {
+async function foldOverlayIn(api) {
   requireGM("editor.foldOverlay");
-  const overlay = overlayNow();
-  const folded = [], left = {};
-  let store = current();
-  for (const [key, track] of Object.entries(overlay)) {
-    if (!api.definitions[kindOf(key)]?.get(idOf(key))) { left[key] = track; continue; }
-    const existing = store.records[key];
-    const rec = existing ? clone(existing) : { kind: kindOf(key), id: idOf(key), mode: "patch", fields: {} };
-    rec.fields.research = track;
-    store = withRecord(store, rec);
-    folded.push(key);
-  }
-  if (!folded.length) return { folded: [], leftovers: Object.keys(left) };
-  await commitStore(api, store);
-  await game.settings.set(MODULE_ID, DISCOVERY.overlaySetting, left);
-  return { folded, leftovers: Object.keys(left) };
+  const folded = [];
+  let leftovers = [];
+  // The whole fold runs under the overlay lock: it reads the overlay, saves the records, and writes back what was left, so a track set meanwhile cannot be dropped by a write made from the old read.
+  await changeOverlay(async overlay => {
+    const left = {};
+    let store = current();
+    for (const [key, track] of Object.entries(overlay)) {
+      if (!api.definitions[kindOf(key)]?.get(idOf(key))) { left[key] = track; continue; }
+      const existing = store.records[key];
+      const rec = existing ? clone(existing) : { kind: kindOf(key), id: idOf(key), mode: "patch", fields: {} };
+      rec.fields.research = track;
+      store = withRecord(store, rec);
+      folded.push(key);
+    }
+    leftovers = Object.keys(left);
+    if (!folded.length) return undefined;
+    await commitStore(api, store);
+    return left;
+  });
+  if (!folded.length) return { folded: [], leftovers };
+  await saved(api);
+  return { folded, leftovers };
 }
 
 /** Saved edits that match nothing any more, and tracks whose item is gone: [{ key, message }]. */
@@ -306,12 +362,11 @@ export function leftovers(api) {
 }
 
 /** Remove one leftover: the saved edit and/or the orphaned track. */
-export async function clearLeftover(api, key) {
+async function clearLeftoverIn(api, key) {
   requireGM("editor.clearLeftover");
-  const overlay = overlayNow();
-  if (key in overlay) { const next = { ...overlay }; delete next[key]; await game.settings.set(MODULE_ID, DISCOVERY.overlaySetting, next); }
+  await dropFromOverlay(key);
   const store = current();
-  if (store.records[key]) { const next = clone(store); delete next.records[key]; await commitStore(api, next); }
+  if (store.records[key]) { const next = clone(store); delete next.records[key]; await commitStore(api, next); await saved(api); }
   return true;
 }
 
@@ -319,11 +374,11 @@ export async function clearLeftover(api, key) {
 /** The bundle (plain JSON) for the given keys, or every record the editor holds. */
 export function exportRecords(api, keys = null) {
   requireGM("editor.exportRecords");
-  return exportBundle(current(), keys);
+  return exportBundle(viewStore(), keys);
 }
 
 /** Bring records from a bundle into this world. Clashes are skipped (or replaced with `replace`); a bundle that would break a definition imports nothing. */
-export async function importRecords(api, bundle, { replace = false, makeItems = true } = {}) {
+async function importRecordsIn(api, bundle, { replace = false, makeItems = true } = {}) {
   requireGM("editor.importRecords");
   const defined = new Set();
   for (const kind of ["material", "note", "tag"]) for (const id of api.definitions[kind].keys()) if (!current().records[keyOf(kind, id)]) defined.add(keyOf(kind, id));
@@ -338,8 +393,41 @@ export async function importRecords(api, bundle, { replace = false, makeItems = 
     const key = keyOf(rec.kind, rec.id);
     if (!adapter.copiesOf(rec.kind, rec.id).length) await makeItem(api, key);
   }
-  await logWorldEvent(`editor: imported ${incoming.length} record${incoming.length === 1 ? "" : "s"}`);
+  await saved(api, `editor: imported ${incoming.length} record${incoming.length === 1 ? "" : "s"}`);
   return { added: plan.add.map(r => keyOf(r.kind, r.id)), replaced: plan.replace.map(r => keyOf(r.kind, r.id)), skipped: plan.skip };
+}
+
+// The public entry points, LOCKED --------------------------------------------------------------------------------------------------
+/**
+ * Every change to the saved definitions is read-clone-write (and then the registry is rebuilt and installed). Two overlapping changes would each start from the SAME store and the second write
+ * would erase the first (two quick creates; two slot saves on one recipe), and two creates could pick the same free id. So each change takes this one keyed lock and decides on the store
+ * as it is INSIDE the lock (the `...In` functions above read it fresh). "editorStore" holds ONE nested lock: "discoveryTracks" (the research-track overlay, a leaf; editorStore, then discoveryTracks, never the other way round). Otherwise nothing inside asks for another lock (the work is the store, the registry rebuild,
+ * the world item, the audit line and the definitions revision), and the `...In` functions never take it, so one editor change calling another cannot wait on itself.
+ * Where it sits among the others: the tag and queue code take their own locks (actor, node, tagLedger, tagCaps, tagCrafted, tagBackup) and never hold one while asking for this.
+ */
+export const EDITOR_LOCK = "editorStore";
+const locked = async (what, fn) => { requireGM(what); return withLock(EDITOR_LOCK, fn); };
+export const create = (api, kind, fields, options) => locked("editor.create", () => createIn(api, kind, fields, options));
+export const update = (api, key, fields, options) => locked("editor.update", () => updateIn(api, key, fields, options));
+/** Like `update`, but `build(record)` makes the fields from the definition AS IT IS inside the lock (a caller that works a whole list out first, such as a recipe's slots, would otherwise use a stale one). */
+export const updateWith = (api, key, build, options) => locked("editor.update", () => {
+  const record = api.definitions?.[kindOf(key)]?.get(idOf(key));
+  if (!record) throw new EditorError(`There is no ${key} to edit.`);
+  return updateIn(api, key, build(clone(record)), options);
+});
+export const revert = (api, key, field) => locked("editor.revert", () => revertIn(api, key, field));
+export const retire = (api, key, retired) => locked("editor.retire", () => retireIn(api, key, retired));
+export const remove = (api, key) => locked("editor.remove", () => removeIn(api, key));
+export const setTrack = (api, key, track) => locked("setTrack", () => setTrackIn(api, key, track));
+export const foldOverlay = api => locked("editor.foldOverlay", () => foldOverlayIn(api));
+export const clearLeftover = (api, key) => locked("editor.clearLeftover", () => clearLeftoverIn(api, key));
+export const importRecords = (api, bundle, options) => locked("editor.importRecords", () => importRecordsIn(api, bundle, options));
+export async function repair(api, options) {
+  requireGM("editor.repair");
+  // The raw copy is kept BEFORE the editor lock is taken: the backup lock is a leaf and is never nested inside another one (the copy is once-only, so taking it first loses nothing).
+  const first = readEditorStore();
+  if (first.problems.length) await backUpOnce("editor", first.raw, "editor definitions");
+  return locked("editor.repair", () => repairIn(api, options));
 }
 
 export { emptyStore, EDITOR_SETTING };

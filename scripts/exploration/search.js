@@ -5,6 +5,10 @@
  */
 
 export const SEARCH_TEXT = "You search the area.";
+/** What a player is told when searching is off because the GM's saved expedition state is unusable: no word about why. */
+export const SEARCH_OFF_TEXT = "Searching isn't available right now. Ask the GM.";
+/** What a player is told when a gather cannot be queued and the reason could reveal a node's charge state (or the GM's saved state is unusable): one neutral line, never a reason. */
+export const GATHER_OFF_TEXT = "Not available right now";
 export const SEARCHED_ALREADY_TEXT = "You have already searched this area.";
 
 /** Which hidden nodes does a Perception total spot? @param {Array<{ id: string, dc: number }>} nodes */
